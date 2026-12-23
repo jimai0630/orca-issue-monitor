@@ -19,7 +19,7 @@ import { defaultCliDiscoverer, type CliDiscoverer } from './worker/cli-discovery
 import { GitHubStatusClient, type GitHubIssueQueryTarget } from './worker/github-client'
 import { WorkflowFeedReader } from './worker/workflow-feed'
 import type { RawGitHubRepoSnapshot } from './domain/github-reconcile'
-import type { WorkflowEventV1 } from './domain/workflow-events'
+import { redactDisplayText, type WorkflowEventV1 } from './domain/workflow-events'
 import type { GitHubErrorKind } from './protocol'
 
 const STORAGE_KEY_SNAPSHOT = 'issueMonitor.snapshot.v1'
@@ -328,7 +328,7 @@ export class IssueMonitorWorkerController {
       this.hostStatus = 'unavailable'
       this.degradedReason = `host-workspace-list-failed:${reason}`
       this.tracker.markAllStale()
-      this.orca.log(`workspace.list failed: ${String(err)}`)
+      this.orca.log(`workspace.list failed: ${redactDisplayText(String(err), 200)}`)
     }
 
     if (this.orca.host.has('project.list')) {
