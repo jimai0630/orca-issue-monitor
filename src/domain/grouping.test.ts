@@ -1,0 +1,299 @@
+import { assert, describe, test } from 'orca/testing'
+import { ActivityTracker } from './activity'
+import { reconcileSnapshot, selectVisibleIssues } from './grouping'
+import { extractWorktreeIssueLinks, parseGitHubProjectId, parseGitHubUrl } from './identity'
+import {
+  SYNTHETIC_AGENTS_BY_WORKSPACE,
+  SYNTHETIC_BASE_TIME,
+  SYNTHETIC_CLI_WORKTREES,
+  SYNTHETIC_HOST_WORKSPACES,
+  SYNTHETIC_PROJECTS
+} from '../fixtures/discovery-fixtures'
+
+const DEFAULT_SETTINGS = {
+  language: 'en' as const,
+  enableCliDiscovery: true,
+  showUnassignedByDefault: false
+}
+
+function buildAgentsMap() {
+  const tracker = new ActivityTracker()
+  for (const [workspaceId, agents] of Object.entries(SYNTHETIC_AGENTS_BY_WORKSPACE)) {
+    tracker.reconcileWorkspaceAgents(workspaceId, agents, SYNTHETIC_BASE_TIME, true)
+  }
+  return new Map(
+    Object.keys(SYNTHETIC_AGENTS_BY_WORKSPACE).map((id) => [id, tracker.getForWorkspace(id)])
+  )
+}
+
+describe('GitHub issue identity and grouping (Issues #1 & #2)', () => {
+  test('parses github.com and GHE issue/PR URLs and projectIds strictly', () => {
+    const issue = parseGitHubUrl('https://github.com/Acme/Alpha/issues/42#issuecomment-1')
+    assert.ok(issue && issue.kind === 'issue')
+    assert.equal(issue.ref.canonicalKey, 'github:github.com:acme/alpha#42')
+
+    const ghe = parseGitHubUrl('https://ghe.example.com/Acme/Alpha/issues/42')
+    assert.ok(ghe && ghe.kind === 'issue')
+    assert.equal(ghe.ref.canonicalKey, 'github:ghe.example.com:acme/alpha#42')
+    assert.notEqual(issue.ref.canonicalKey, ghe.ref.canonicalKey)
+
+    const pr = parseGitHubUrl('https://github.com/acme/alpha/pull/101')
+    assert.ok(pr && pr.kind === 'pr')
+    assert.equal(pr.ref.number, 101)
+
+    const repo = parseGitHubProjectId('github:acme/alpha')
+    assert.deepEqual(repo, {
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'alpha',
+      repoFullName: 'acme/alpha'
+    })
+    assert.equal(parseGitHubProjectId('local:custom-repo'), null)
+  })
+
+  test('keeps equally numbered issues in different repositories separate and preserves all worktrees & agents', () => {
+    const snap = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES,
+      cliTruncated: false,
+      cliStatus: 'ok',
+      omittedHosts: [],
+      degradedReason: null,
+      lastHostSyncAt: SYNTHETIC_BASE_TIME,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME,
+      agentsByWorkspace: buildAgentsMap(),
+      detachedAgents: [],
+      previousSnapshot: null,
+      settings: DEFAULT_SETTINGS
+    })
+
+    // 3 unique issues: acme/alpha#42, acme/alpha#43, acme/beta#42
+    assert.equal(snap.uniqueIssueCount, 3)
+
+    const alpha42 = snap.issues.find((i) => i.canonicalKey === 'github:github.com:acme/alpha#42')
+    const alpha43 = snap.issues.find((i) => i.canonicalKey === 'github:github.com:acme/alpha#43')
+    const beta42 = snap.issues.find((i) => i.canonicalKey === 'github:github.com:acme/beta#42')
+
+    assert.ok(alpha42)
+    assert.ok(alpha43)
+    assert.ok(beta42)
+
+    // acme/alpha#42 has TWO worktrees and THREE agents (1 waiting + 2 working)
+    assert.equal(alpha42.worktrees.length, 2)
+    assert.equal(alpha42.agents.length, 3)
+    assert.equal(alpha42.needsAttention, true)
+    assert.equal(alpha42.hasConcurrentWork, true)
+    assert.equal(alpha42.counts.waiting, 1)
+    assert.equal(alpha42.counts.working, 2)
+    assert.equal(alpha42.worktrees[0].pullRequests.length, 1)
+
+    // acme/beta#42 is completely separate from acme/alpha#42
+    assert.equal(beta42.worktrees.length, 1)
+    assert.equal(beta42.primaryActivity, 'idle')
+    assert.equal(beta42.completed, false)
+
+    // Attention-first order puts waiting issues before idle ones
+    assert.equal(snap.issues[0].canonicalKey, 'github:github.com:acme/alpha#42')
+
+    // Unassigned workspaces preserve both unlinked and ambiguous with distinct reasons
+    assert.equal(snap.unassignedWorkspaces.length, 2)
+    const ambiguous = snap.unassignedWorkspaces.find((w) => w.reason === 'ambiguous')
+    const unlinked = snap.unassignedWorkspaces.find((w) => w.reason === 'unlinked')
+    assert.ok(ambiguous)
+    assert.equal(ambiguous.detail, 'missing-repository-identity')
+    assert.ok(unlinked)
+  })
+
+  test('never marks issues complete or drops them when host or CLI results are truncated', () => {
+    const initial = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES,
+      cliTruncated: false,
+      cliStatus: 'ok',
+      omittedHosts: [],
+      degradedReason: null,
+      lastHostSyncAt: SYNTHETIC_BASE_TIME,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME,
+      agentsByWorkspace: buildAgentsMap(),
+      detachedAgents: [],
+      previousSnapshot: null,
+      settings: DEFAULT_SETTINGS
+    })
+
+    // Truncated refresh drops beta-42 from the returned page
+    const truncated = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME + 10_000,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES.slice(0, 2),
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: true,
+      hostStatus: 'partial',
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES.slice(0, 2),
+      cliTruncated: true,
+      cliStatus: 'partial',
+      omittedHosts: ['runtime:remote-1'],
+      degradedReason: 'cli-truncated',
+      lastHostSyncAt: SYNTHETIC_BASE_TIME + 10_000,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME + 10_000,
+      agentsByWorkspace: buildAgentsMap(),
+      detachedAgents: [],
+      previousSnapshot: initial,
+      settings: DEFAULT_SETTINGS
+    })
+
+    assert.equal(truncated.uniqueIssueCount, 3)
+    const preservedBeta = truncated.issues.find(
+      (i) => i.canonicalKey === 'github:github.com:acme/beta#42'
+    )
+    assert.ok(preservedBeta)
+    assert.equal(preservedBeta.stale, true)
+    assert.equal(preservedBeta.completed, false)
+    assert.equal(truncated.sourceHealth.host, 'partial')
+    assert.equal(truncated.sourceHealth.cli, 'partial')
+  })
+
+  test('removes a deleted workspace only on a complete snapshot', () => {
+    const initial = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES,
+      cliTruncated: false,
+      cliStatus: 'ok',
+      omittedHosts: [],
+      degradedReason: null,
+      lastHostSyncAt: SYNTHETIC_BASE_TIME,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME,
+      agentsByWorkspace: buildAgentsMap(),
+      detachedAgents: [],
+      previousSnapshot: null,
+      settings: DEFAULT_SETTINGS
+    })
+
+    const afterRemoval = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME + 15_000,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES.filter(
+        (w) => w.id !== 'repo-beta::/synthetic/wt/beta-42'
+      ),
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES.filter(
+        (w) => w.id !== 'repo-beta::/synthetic/wt/beta-42'
+      ),
+      cliTruncated: false,
+      cliStatus: 'ok',
+      omittedHosts: [],
+      degradedReason: null,
+      lastHostSyncAt: SYNTHETIC_BASE_TIME + 15_000,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME + 15_000,
+      agentsByWorkspace: buildAgentsMap(),
+      detachedAgents: [],
+      previousSnapshot: initial,
+      settings: DEFAULT_SETTINGS
+    })
+
+    assert.equal(afterRemoval.uniqueIssueCount, 2)
+    assert.equal(
+      afterRemoval.issues.find((i) => i.canonicalKey === 'github:github.com:acme/beta#42'),
+      undefined
+    )
+  })
+
+  test('preserves previous issue links as stale when CLI becomes temporarily unavailable', () => {
+    const initial = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES,
+      cliTruncated: false,
+      cliStatus: 'ok',
+      omittedHosts: [],
+      degradedReason: null,
+      lastHostSyncAt: SYNTHETIC_BASE_TIME,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME,
+      agentsByWorkspace: buildAgentsMap(),
+      detachedAgents: [],
+      previousSnapshot: null,
+      settings: DEFAULT_SETTINGS
+    })
+
+    const cliDown = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME + 20_000,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: null,
+      cliTruncated: false,
+      cliStatus: 'unavailable',
+      omittedHosts: [],
+      degradedReason: 'cli-not-found',
+      lastHostSyncAt: SYNTHETIC_BASE_TIME + 20_000,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME,
+      agentsByWorkspace: buildAgentsMap(),
+      detachedAgents: [],
+      previousSnapshot: initial,
+      settings: DEFAULT_SETTINGS
+    })
+
+    assert.equal(cliDown.uniqueIssueCount, 3)
+    assert.equal(cliDown.sourceHealth.cli, 'unavailable')
+    assert.equal(cliDown.issues.every((i) => i.stale), true)
+  })
+
+  test('extracts multiple links from one worktree and flags malformed GitHub issue links as ambiguous', () => {
+    const malformed = extractWorktreeIssueLinks({
+      projectId: 'local:no-github',
+      linkedIssue: null,
+      linkedWorkItem: null,
+      linkedItems: [{ provider: 'github', type: 'issue', number: 77, url: 'not-a-url' }]
+    })
+    assert.equal(malformed.issues.length, 0)
+    assert.equal(malformed.ambiguousReason, 'missing-repository-identity')
+  })
+
+  test('filters by project and searches by repository, number, or title', () => {
+    const snap = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES,
+      cliTruncated: false,
+      cliStatus: 'ok',
+      omittedHosts: [],
+      degradedReason: null,
+      lastHostSyncAt: SYNTHETIC_BASE_TIME,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME,
+      agentsByWorkspace: buildAgentsMap(),
+      detachedAgents: [],
+      previousSnapshot: null,
+      settings: DEFAULT_SETTINGS
+    })
+
+    const byProject = selectVisibleIssues(snap.issues, { project: 'acme/beta', search: '' })
+    assert.equal(byProject.active.length, 1)
+    assert.equal(byProject.active[0].repoFullName, 'acme/beta')
+
+    const byNumber = selectVisibleIssues(snap.issues, { project: 'all', search: '#43' })
+    assert.equal(byNumber.active.length, 1)
+    assert.equal(byNumber.active[0].number, 43)
+
+    const byTitle = selectVisibleIssues(snap.issues, { project: 'all', search: 'cursor drift' })
+    assert.equal(byTitle.active.length, 1)
+    assert.equal(byTitle.active[0].canonicalKey, 'github:github.com:acme/beta#42')
+  })
+})

@@ -1,0 +1,497 @@
+import type { PluginEvents } from 'orca/host'
+import type {
+  ActivityCounts,
+  ActivityState,
+  AgentRecord,
+  NextActionKind
+} from '../protocol'
+
+export type RawAgentStatusEvent = PluginEvents['agent.status.changed']
+
+export interface HostAgentListItem {
+  terminalId: string | null
+  title: string | null
+  agent: string | null
+  state: 'working' | 'blocked' | 'waiting' | 'done'
+  stateStartedAt: number
+  sessionId?: string | null
+  task?: { title: string } | null
+}
+
+export interface HostWorkspaceStatus {
+  state: 'working' | 'permission' | 'done' | 'active' | 'inactive'
+  unread: boolean
+  terminalCount: number
+  lastActivityAt: number | null
+}
+
+export interface EventApplyResult {
+  applied: boolean
+  reason: 'applied' | 'duplicate' | 'late-event'
+  sessionKey: string
+  paneReusedSessionKey: string | null
+}
+
+const ACTIVITY_RANK: Record<ActivityState, number> = {
+  blocked: 5,
+  waiting: 4,
+  working: 3,
+  unknown: 2,
+  idle: 1
+}
+
+export function activityPriority(state: ActivityState): number {
+  return ACTIVITY_RANK[state]
+}
+
+/**
+ * Maps Orca's raw agent state to the 5 distinct monitor activity states.
+ * Critically, a finished turn (`done`) maps to `idle` — never complete or PR-ready.
+ */
+export function mapRawAgentState(
+  rawState: 'working' | 'blocked' | 'waiting' | 'done' | undefined | null,
+  outcome?: string | null
+): { activityState: ActivityState; turnEnded: boolean } {
+  if (rawState === 'blocked') return { activityState: 'blocked', turnEnded: false }
+  if (rawState === 'waiting') return { activityState: 'waiting', turnEnded: false }
+  if (rawState === 'working') return { activityState: 'working', turnEnded: false }
+  if (rawState === 'done') {
+    if (outcome === 'unconfirmed') {
+      return { activityState: 'unknown', turnEnded: true }
+    }
+    return { activityState: 'idle', turnEnded: true }
+  }
+  return { activityState: 'unknown', turnEnded: false }
+}
+
+export function mapWorkspaceFallbackState(
+  state: HostWorkspaceStatus['state']
+): { activityState: ActivityState; rawState: AgentRecord['rawState']; turnEnded: boolean } {
+  switch (state) {
+    case 'permission':
+      return { activityState: 'waiting', rawState: 'waiting', turnEnded: false }
+    case 'working':
+      return { activityState: 'working', rawState: 'working', turnEnded: false }
+    case 'done':
+      return { activityState: 'idle', rawState: 'done', turnEnded: true }
+    case 'active':
+    case 'inactive':
+      return { activityState: 'idle', rawState: 'done', turnEnded: false }
+    default:
+      return { activityState: 'unknown', rawState: 'unknown', turnEnded: false }
+  }
+}
+
+export function buildSessionKey(params: {
+  sessionId?: string | null
+  workspaceId?: string | null
+  terminalId?: string | null
+  paneKey?: string | null
+}): string {
+  if (params.sessionId && params.sessionId.trim().length > 0) {
+    return `session:${params.sessionId.trim()}`
+  }
+  const ws = params.workspaceId ?? 'detached'
+  if (params.terminalId && params.terminalId.trim().length > 0) {
+    return `terminal:${ws}:${params.terminalId.trim()}`
+  }
+  if (params.paneKey && params.paneKey.trim().length > 0) {
+    return `pane:${ws}:${params.paneKey.trim()}`
+  }
+  return `unknown:${ws}`
+}
+
+export class ActivityTracker {
+  private readonly sessions = new Map<string, AgentRecord>()
+  private readonly paneOccupants = new Map<string, string>()
+  private readonly terminalOccupants = new Map<string, string>()
+
+  applyEvent(event: RawAgentStatusEvent): EventApplyResult {
+    const workspaceId = event.workspaceListId ?? event.workspaceId ?? null
+    const sessionId =
+      typeof event.sessionId === 'string' && event.sessionId.trim().length > 0
+        ? event.sessionId.trim()
+        : null
+    const terminalId =
+      typeof event.terminalId === 'string' && event.terminalId.trim().length > 0
+        ? event.terminalId.trim()
+        : null
+    const paneKey =
+      typeof event.paneKey === 'string' && event.paneKey.trim().length > 0
+        ? event.paneKey.trim()
+        : null
+
+    const sessionKey = buildSessionKey({ sessionId, workspaceId, terminalId, paneKey })
+    const effectiveState = event.mainAgent?.state ?? event.state
+    const outcome = event.mainAgent?.outcome ?? null
+    const stateStartedAt =
+      typeof event.mainAgent?.stateStartedAt === 'number'
+        ? event.mainAgent.stateStartedAt
+        : event.receivedAt
+    const { activityState, turnEnded } = mapRawAgentState(effectiveState, outcome)
+
+    const existing = this.sessions.get(sessionKey)
+    if (existing) {
+      if (
+        existing.lastObservedAt === event.receivedAt &&
+        existing.rawState === effectiveState &&
+        existing.stateStartedAt === stateStartedAt &&
+        existing.terminalId === terminalId &&
+        existing.paneKey === paneKey
+      ) {
+        return { applied: false, reason: 'duplicate', sessionKey, paneReusedSessionKey: null }
+      }
+      if (
+        event.receivedAt < existing.lastObservedAt ||
+        (event.receivedAt === existing.lastObservedAt &&
+          existing.stateStartedAt !== null &&
+          stateStartedAt < existing.stateStartedAt)
+      ) {
+        return { applied: false, reason: 'late-event', sessionKey, paneReusedSessionKey: null }
+      }
+    }
+
+    let paneReusedSessionKey: string | null = null
+    if (paneKey) {
+      const priorKey = this.paneOccupants.get(paneKey)
+      if (priorKey && priorKey !== sessionKey) {
+        const prior = this.sessions.get(priorKey)
+        if (prior) {
+          this.sessions.set(priorKey, {
+            ...prior,
+            paneReused: true,
+            live: false,
+            stale: true,
+            terminalId: prior.terminalId === terminalId ? null : prior.terminalId,
+            activityState: prior.live ? 'unknown' : prior.activityState
+          })
+          paneReusedSessionKey = priorKey
+        }
+      }
+      this.paneOccupants.set(paneKey, sessionKey)
+    }
+
+    if (terminalId) {
+      const priorKey = this.terminalOccupants.get(terminalId)
+      if (priorKey && priorKey !== sessionKey) {
+        const prior = this.sessions.get(priorKey)
+        if (prior) {
+          this.sessions.set(priorKey, {
+            ...prior,
+            paneReused: true,
+            live: false,
+            stale: true,
+            terminalId: null,
+            activityState: prior.live ? 'unknown' : prior.activityState
+          })
+          paneReusedSessionKey = paneReusedSessionKey ?? priorKey
+        }
+      }
+      this.terminalOccupants.set(terminalId, sessionKey)
+    }
+
+    const nextRecord: AgentRecord = {
+      sessionKey,
+      sessionId,
+      workspaceId,
+      terminalId,
+      paneKey: paneKey ?? existing?.paneKey ?? null,
+      title: event.title ?? existing?.title ?? null,
+      agentKind: existing?.agentKind ?? null,
+      taskTitle: existing?.taskTitle ?? null,
+      activityState,
+      rawState: effectiveState,
+      turnEnded,
+      lastOutcome: outcome ?? existing?.lastOutcome ?? null,
+      stateStartedAt,
+      lastObservedAt: event.receivedAt,
+      live: true,
+      stale: false,
+      paneReused: false,
+      detached: workspaceId === null
+    }
+
+    this.sessions.set(sessionKey, nextRecord)
+    return { applied: true, reason: 'applied', sessionKey, paneReusedSessionKey }
+  }
+
+  reconcileWorkspaceAgents(
+    workspaceId: string,
+    agents: readonly HostAgentListItem[],
+    observedAt: number,
+    complete: boolean
+  ): void {
+    // Drop synthetic workspace-status fallback whenever real agent rows arrive
+    this.sessions.delete(`ws-status:${workspaceId}`)
+
+    const seenKeys = new Set<string>()
+
+    for (const item of agents) {
+      const sessionId =
+        typeof item.sessionId === 'string' && item.sessionId.trim().length > 0
+          ? item.sessionId.trim()
+          : null
+      const terminalId =
+        typeof item.terminalId === 'string' && item.terminalId.trim().length > 0
+          ? item.terminalId.trim()
+          : null
+
+      const sessionKey = buildSessionKey({
+        sessionId,
+        workspaceId,
+        terminalId,
+        paneKey: null
+      })
+      seenKeys.add(sessionKey)
+
+      const existing = this.sessions.get(sessionKey)
+      const { activityState, turnEnded } = mapRawAgentState(item.state, existing?.lastOutcome)
+
+      // Preserve newer event timestamps if an event arrived slightly ahead of snapshot
+      if (
+        existing &&
+        existing.live &&
+        existing.stateStartedAt !== null &&
+        item.stateStartedAt < existing.stateStartedAt
+      ) {
+        this.sessions.set(sessionKey, {
+          ...existing,
+          workspaceId,
+          terminalId: terminalId ?? existing.terminalId,
+          title: item.title ?? existing.title,
+          agentKind: item.agent ?? existing.agentKind,
+          taskTitle: item.task?.title ?? existing.taskTitle,
+          stale: false,
+          detached: false
+        })
+        continue
+      }
+
+      if (terminalId) {
+        const priorKey = this.terminalOccupants.get(terminalId)
+        if (priorKey && priorKey !== sessionKey) {
+          const prior = this.sessions.get(priorKey)
+          if (prior) {
+            this.sessions.set(priorKey, {
+              ...prior,
+              paneReused: true,
+              live: false,
+              stale: true,
+              terminalId: null,
+              activityState: 'unknown'
+            })
+          }
+        }
+        this.terminalOccupants.set(terminalId, sessionKey)
+      }
+
+      this.sessions.set(sessionKey, {
+        sessionKey,
+        sessionId,
+        workspaceId,
+        terminalId,
+        paneKey: existing?.paneKey ?? null,
+        title: item.title ?? existing?.title ?? null,
+        agentKind: item.agent ?? existing?.agentKind ?? null,
+        taskTitle: item.task?.title ?? existing?.taskTitle ?? null,
+        activityState,
+        rawState: item.state,
+        turnEnded,
+        lastOutcome: existing?.lastOutcome ?? null,
+        stateStartedAt: item.stateStartedAt,
+        lastObservedAt: Math.max(observedAt, existing?.lastObservedAt ?? 0),
+        live: true,
+        stale: false,
+        paneReused: false,
+        detached: false
+      })
+    }
+
+    // Reconcile sessions previously tied to this workspace that disappeared from a complete snapshot
+    for (const [key, record] of this.sessions.entries()) {
+      if (record.workspaceId !== workspaceId) continue
+      if (seenKeys.has(key)) continue
+      if (key.startsWith('ws-status:')) continue
+
+      if (complete) {
+        this.sessions.set(key, {
+          ...record,
+          live: false,
+          stale: true,
+          terminalId: null,
+          activityState: record.paneReused ? 'unknown' : 'unknown'
+        })
+      } else {
+        this.sessions.set(key, {
+          ...record,
+          stale: true
+        })
+      }
+    }
+  }
+
+  applyWorkspaceStatusFallback(
+    workspaceId: string,
+    status: HostWorkspaceStatus,
+    observedAt: number
+  ): void {
+    const hasDetailedLiveAgents = Array.from(this.sessions.values()).some(
+      (s) => s.workspaceId === workspaceId && !s.sessionKey.startsWith('ws-status:') && s.live
+    )
+    if (hasDetailedLiveAgents) return
+    if (status.terminalCount === 0 && status.state === 'inactive') return
+
+    const mapped = mapWorkspaceFallbackState(status.state)
+    const key = `ws-status:${workspaceId}`
+    this.sessions.set(key, {
+      sessionKey: key,
+      sessionId: null,
+      workspaceId,
+      terminalId: null,
+      paneKey: null,
+      title: null,
+      agentKind: null,
+      taskTitle: null,
+      activityState: mapped.activityState,
+      rawState: mapped.rawState,
+      turnEnded: mapped.turnEnded,
+      lastOutcome: null,
+      stateStartedAt: status.lastActivityAt,
+      lastObservedAt: status.lastActivityAt ?? observedAt,
+      live: status.terminalCount > 0,
+      stale: false,
+      paneReused: false,
+      detached: false
+    })
+  }
+
+  markWorkspaceRemoved(workspaceId: string): void {
+    for (const [key, record] of this.sessions.entries()) {
+      if (record.workspaceId !== workspaceId) continue
+      if (record.paneKey && this.paneOccupants.get(record.paneKey) === key) {
+        this.paneOccupants.delete(record.paneKey)
+      }
+      if (record.terminalId && this.terminalOccupants.get(record.terminalId) === key) {
+        this.terminalOccupants.delete(record.terminalId)
+      }
+      this.sessions.delete(key)
+    }
+  }
+
+  markAllStale(): void {
+    for (const [key, record] of this.sessions.entries()) {
+      this.sessions.set(key, { ...record, stale: true })
+    }
+  }
+
+  restoreFromCache(records: readonly AgentRecord[]): void {
+    this.sessions.clear()
+    this.paneOccupants.clear()
+    this.terminalOccupants.clear()
+    for (const record of records) {
+      this.sessions.set(record.sessionKey, {
+        ...record,
+        live: false,
+        stale: true
+      })
+    }
+  }
+
+  getAll(): AgentRecord[] {
+    return sortAgents(Array.from(this.sessions.values()))
+  }
+
+  getForWorkspace(workspaceId: string): AgentRecord[] {
+    const matching: AgentRecord[] = []
+    for (const record of this.sessions.values()) {
+      if (record.workspaceId === workspaceId) matching.push(record)
+    }
+    return sortAgents(matching)
+  }
+
+  getDetached(): AgentRecord[] {
+    const detached: AgentRecord[] = []
+    for (const record of this.sessions.values()) {
+      if (record.detached || record.workspaceId === null) detached.push(record)
+    }
+    return sortAgents(detached)
+  }
+}
+
+export function sortAgents(agents: readonly AgentRecord[]): AgentRecord[] {
+  return [...agents].sort((a, b) => {
+    const liveDiff = Number(b.live) - Number(a.live)
+    if (liveDiff !== 0) return liveDiff
+    const prioDiff = activityPriority(b.activityState) - activityPriority(a.activityState)
+    if (prioDiff !== 0) return prioDiff
+    const timeDiff = b.lastObservedAt - a.lastObservedAt
+    if (timeDiff !== 0) return timeDiff
+    return a.sessionKey.localeCompare(b.sessionKey)
+  })
+}
+
+export function summarizeIssueActivity(
+  agents: readonly AgentRecord[],
+  fallbackObservedAt: number
+): {
+  counts: ActivityCounts
+  primaryActivity: ActivityState
+  needsAttention: boolean
+  hasConcurrentWork: boolean
+  nextAction: NextActionKind
+  lastObservedAt: number
+} {
+  const counts: ActivityCounts = {
+    blocked: 0,
+    waiting: 0,
+    working: 0,
+    idle: 0,
+    unknown: 0
+  }
+
+  let lastObservedAt = fallbackObservedAt
+  for (const agent of agents) {
+    counts[agent.activityState] += 1
+    if (agent.lastObservedAt > lastObservedAt) {
+      lastObservedAt = agent.lastObservedAt
+    }
+  }
+
+  let primaryActivity: ActivityState = 'idle'
+  if (counts.blocked > 0) primaryActivity = 'blocked'
+  else if (counts.waiting > 0) primaryActivity = 'waiting'
+  else if (counts.working > 0) primaryActivity = 'working'
+  else if (counts.unknown > 0) primaryActivity = 'unknown'
+  else primaryActivity = 'idle'
+
+  const needsAttention = counts.blocked > 0 || counts.waiting > 0
+  const hasConcurrentWork = needsAttention && counts.working > 0
+
+  let nextAction: NextActionKind
+  switch (primaryActivity) {
+    case 'blocked':
+      nextAction = 'jump-blocked'
+      break
+    case 'waiting':
+      nextAction = 'jump-waiting'
+      break
+    case 'working':
+      nextAction = 'monitor-working'
+      break
+    case 'unknown':
+      nextAction = 'inspect-unknown'
+      break
+    default:
+      nextAction = 'review-idle'
+      break
+  }
+
+  return {
+    counts,
+    primaryActivity,
+    needsAttention,
+    hasConcurrentWork,
+    nextAction,
+    lastObservedAt
+  }
+}

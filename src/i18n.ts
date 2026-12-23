@@ -1,0 +1,288 @@
+import type {
+  ActivityState,
+  LanguageSetting,
+  NextActionKind,
+  ResolvedLocale,
+  SourceStatus
+} from './protocol'
+
+export interface Messages {
+  panelTitle: string
+  refresh: string
+  refreshing: string
+  searchLabel: string
+  searchPlaceholder: string
+  projectFilterLabel: string
+  allProjects: string
+  languageToggleLabel: string
+  summaryUniqueIssues: (count: number) => string
+  summaryAttention: (count: number) => string
+  summaryWorking: (count: number) => string
+  stageLabel: string
+  stageLocalPreview: string
+  activityLabel: string
+  activityNames: Record<ActivityState, string>
+  nextActionLabel: string
+  nextActions: Record<NextActionKind, string>
+  turnEndedHint: string
+  concurrentWorkHint: (workingCount: number) => string
+  staleBadge: string
+  paneReusedBadge: string
+  sourceFreshnessLabel: string
+  sourceStatusNames: Record<SourceStatus, string>
+  degradedCliTitle: string
+  degradedCliBody: string
+  degradedCliDisabledTitle: string
+  degradedCliDisabledBody: string
+  degradedPartialTitle: string
+  degradedPartialBody: string
+  degradedHostTitle: string
+  degradedHostBody: string
+  loadingTitle: string
+  loadingBody: string
+  emptyTitle: string
+  emptyBody: string
+  noMatchesTitle: string
+  noMatchesBody: string
+  clearFilters: string
+  jumpAction: string
+  openWorkspaceAction: string
+  chooseDestinationTitle: string
+  chooseDestinationBody: string
+  cancel: string
+  navigationStaleTitle: string
+  navigationReasons: {
+    'pane-reused': string
+    'session-missing': string
+    'terminal-missing': string
+    'workspace-missing': string
+    'focus-unavailable': string
+    'permission-denied': string
+  }
+  completedSectionTitle: (count: number) => string
+  unassignedSectionTitle: (count: number) => string
+  unassignedSectionDesc: string
+  unassignedReasonUnlinked: string
+  unassignedReasonAmbiguous: string
+  detachedSectionTitle: (count: number) => string
+  detachedSectionDesc: string
+  worktreeCount: (count: number) => string
+  agentCount: (count: number) => string
+  lastObserved: string
+  statusBarText: (uniqueIssues: number, attention: number, working: number, degraded: boolean) => string
+  statusBarTooltip: (uniqueIssues: number, attention: number, working: number, degraded: boolean) => string
+}
+
+const EN: Messages = {
+  panelTitle: 'Issue Monitor',
+  refresh: 'Refresh',
+  refreshing: 'Refreshing…',
+  searchLabel: 'Search issues',
+  searchPlaceholder: 'Repo, #number, or title…',
+  projectFilterLabel: 'Project',
+  allProjects: 'All projects',
+  languageToggleLabel: '中文',
+  summaryUniqueIssues: (n) => `${n} ${n === 1 ? 'issue' : 'issues'}`,
+  summaryAttention: (n) => `${n} need attention`,
+  summaryWorking: (n) => `${n} working`,
+  stageLabel: 'Stage',
+  stageLocalPreview: 'Local preview',
+  activityLabel: 'Activity',
+  activityNames: {
+    blocked: 'Blocked',
+    waiting: 'Waiting',
+    working: 'Working',
+    idle: 'Idle',
+    unknown: 'Unknown'
+  },
+  nextActionLabel: 'Next',
+  nextActions: {
+    'jump-blocked': 'Jump to blocked agent',
+    'jump-waiting': 'Jump to waiting agent',
+    'monitor-working': 'Inspect active agent',
+    'inspect-unknown': 'Verify stale or unknown session',
+    'review-idle': 'Inspect worktree (turn ended — not complete)'
+  },
+  turnEndedHint: 'Turn ended (not marked complete or PR-ready)',
+  concurrentWorkHint: (n) => `${n} other ${n === 1 ? 'agent' : 'agents'} still working`,
+  staleBadge: 'Stale',
+  paneReusedBadge: 'Pane reused',
+  sourceFreshnessLabel: 'Sources',
+  sourceStatusNames: {
+    ok: 'Live',
+    partial: 'Partial',
+    stale: 'Stale',
+    unavailable: 'Unavailable',
+    disabled: 'Disabled'
+  },
+  degradedCliTitle: 'Local Orca CLI unavailable (fallback mode)',
+  degradedCliBody:
+    'Showing live workspaces and agents from Orca Host API. Linked GitHub issues could not be refreshed; existing links remain marked stale.',
+  degradedCliDisabledTitle: 'CLI issue discovery disabled',
+  degradedCliDisabledBody:
+    'Host API fallback mode is active. Enable CLI discovery in plugin settings to read linked GitHub issues.',
+  degradedPartialTitle: 'Partial snapshot — stale rows preserved',
+  degradedPartialBody:
+    'Results were truncated or omitted a remote host. Missing rows are kept as stale and never marked complete.',
+  degradedHostTitle: 'Orca Host API degraded',
+  degradedHostBody:
+    'Could not read the latest workspace list. Displaying last known state as stale.',
+  loadingTitle: 'Loading linked issues…',
+  loadingBody: 'Reading Orca workspaces, linked issues, and live agent sessions.',
+  emptyTitle: 'No linked GitHub issues yet',
+  emptyBody:
+    'Link a GitHub issue to an Orca worktree (or expand Unassigned Workspaces below) to track live agent activity here.',
+  noMatchesTitle: 'No matching issues',
+  noMatchesBody: 'Adjust the project filter or search query to see other tracked issues.',
+  clearFilters: 'Clear filters',
+  jumpAction: 'Jump',
+  openWorkspaceAction: 'Open workspace',
+  chooseDestinationTitle: 'Choose a live destination',
+  chooseDestinationBody:
+    'Multiple live terminals or worktrees match this issue. Pick the one you want to focus (no input is sent).',
+  cancel: 'Cancel',
+  navigationStaleTitle: 'Could not focus target directly',
+  navigationReasons: {
+    'pane-reused':
+      'The pane was reused by a different agent session. Open the workspace or refresh instead.',
+    'session-missing':
+      'That agent session is no longer running. Open the workspace or refresh to update.',
+    'terminal-missing':
+      'That terminal pane is no longer open. Open the workspace or refresh to update.',
+    'workspace-missing': 'That workspace no longer exists in Orca. Refresh the list.',
+    'focus-unavailable':
+      'Orca desktop focus was unavailable. Try opening the workspace directly.',
+    'permission-denied':
+      'Grant workspace:write access in Orca plugin settings to focus terminals or open workspaces.'
+  },
+  completedSectionTitle: (n) => `Completed (${n})`,
+  unassignedSectionTitle: (n) => `Unassigned workspaces (${n})`,
+  unassignedSectionDesc: 'Workspaces without a verified GitHub issue link stay inspectable here.',
+  unassignedReasonUnlinked: 'Unlinked',
+  unassignedReasonAmbiguous: 'Ambiguous link',
+  detachedSectionTitle: (n) => `Detached agents (${n})`,
+  detachedSectionDesc: 'Agent events received without a workspace ID are kept separate.',
+  worktreeCount: (n) => `${n} ${n === 1 ? 'worktree' : 'worktrees'}`,
+  agentCount: (n) => `${n} ${n === 1 ? 'agent' : 'agents'}`,
+  lastObserved: 'Observed',
+  statusBarText: (issues, attention, working, degraded) => {
+    const suffix = degraded ? ' !' : ''
+    if (attention > 0) return `Issues: ${issues} (${attention} attn)${suffix}`
+    if (working > 0) return `Issues: ${issues} (${working} active)${suffix}`
+    return `Issues: ${issues}${suffix}`
+  },
+  statusBarTooltip: (issues, attention, working, degraded) =>
+    `Orca Issue Monitor: ${issues} unique issues, ${attention} needing attention, ${working} working${degraded ? ' (degraded/partial source)' : ''}. Click to refresh.`
+}
+
+const ZH_CN: Messages = {
+  panelTitle: 'Issue 监控',
+  refresh: '刷新',
+  refreshing: '刷新中…',
+  searchLabel: '搜索 Issue',
+  searchPlaceholder: '仓库、#编号或标题…',
+  projectFilterLabel: '项目',
+  allProjects: '全部项目',
+  languageToggleLabel: 'EN',
+  summaryUniqueIssues: (n) => `${n} 个 Issue`,
+  summaryAttention: (n) => `${n} 待处理`,
+  summaryWorking: (n) => `${n} 运行中`,
+  stageLabel: '阶段',
+  stageLocalPreview: '本地预览',
+  activityLabel: '活动',
+  activityNames: {
+    blocked: '已阻塞',
+    waiting: '等待输入',
+    working: '运行中',
+    idle: '空闲',
+    unknown: '未知'
+  },
+  nextActionLabel: '下一步',
+  nextActions: {
+    'jump-blocked': '前往阻塞的 Agent',
+    'jump-waiting': '前往等待输入的 Agent',
+    'monitor-working': '查看运行中的 Agent',
+    'inspect-unknown': '核对过期或未知会话',
+    'review-idle': '查看工作树（回合已结束，未标记完成）'
+  },
+  turnEndedHint: '回合已结束（不会自动标记完成或可提 PR）',
+  concurrentWorkHint: (n) => `另有 ${n} 个 Agent 仍在运行`,
+  staleBadge: '已过期',
+  paneReusedBadge: '窗格已复用',
+  sourceFreshnessLabel: '数据源',
+  sourceStatusNames: {
+    ok: '实时',
+    partial: '部分数据',
+    stale: '缓存过期',
+    unavailable: '不可用',
+    disabled: '已关闭'
+  },
+  degradedCliTitle: '本地 Orca CLI 不可用（已降级）',
+  degradedCliBody:
+    '当前仅通过 Orca Host API 展示工作树与 Agent 实时状态。未能刷新关联 Issue，已有记录保留为过期状态。',
+  degradedCliDisabledTitle: '已关闭 CLI 关联发现',
+  degradedCliDisabledBody:
+    '当前处于 Host API 降级模式。可在插件设置中重新开启 CLI 读取以获取关联 GitHub Issue。',
+  degradedPartialTitle: '快照不完整 — 已保留旧记录',
+  degradedPartialBody:
+    '列表结果被截断或未覆盖部分远端主机。未返回条目以过期状态保留，绝不会误标为已完成。',
+  degradedHostTitle: 'Orca Host API 暂不可用',
+  degradedHostBody: '未能拉取最新工作树列表，当前展示上次缓存并标记为过期。',
+  loadingTitle: '正在加载关联 Issue…',
+  loadingBody: '正在读取 Orca 工作树、关联 Issue 与实时 Agent 会话。',
+  emptyTitle: '暂无已关联的 GitHub Issue',
+  emptyBody:
+    '将 GitHub Issue 关联到 Orca 工作树后即可在此追踪进度，也可展开下方「未归属工作树」查看实时状态。',
+  noMatchesTitle: '没有匹配的 Issue',
+  noMatchesBody: '请调整项目筛选或搜索关键词后重试。',
+  clearFilters: '清除筛选',
+  jumpAction: '跳转',
+  openWorkspaceAction: '打开工作树',
+  chooseDestinationTitle: '选择跳转目标',
+  chooseDestinationBody:
+    '该 Issue 关联了多个活跃终端或工作树，请选择要聚焦的目标（不会发送任何输入）。',
+  cancel: '取消',
+  navigationStaleTitle: '无法直接聚焦原终端',
+  navigationReasons: {
+    'pane-reused': '原终端窗格已被其他 Agent 会话复用，已阻止误跳。请改用打开工作树或先刷新。',
+    'session-missing': '原 Agent 会话已不在运行，可打开对应工作树或刷新状态。',
+    'terminal-missing': '原终端窗格已关闭，可打开对应工作树或刷新状态。',
+    'workspace-missing': '对应工作树已不存在，请刷新列表。',
+    'focus-unavailable': '桌面窗口未能切换焦点，可尝试直接打开工作树。',
+    'permission-denied': '请在 Orca 插件设置中授予 workspace:write 权限以支持跳转。'
+  },
+  completedSectionTitle: (n) => `已完成 (${n})`,
+  unassignedSectionTitle: (n) => `未归属工作树 (${n})`,
+  unassignedSectionDesc: '未关联或关联信息不明确的工作树会保留在此供排查。',
+  unassignedReasonUnlinked: '未关联',
+  unassignedReasonAmbiguous: '关联不明确',
+  detachedSectionTitle: (n) => `未绑定工作树的 Agent (${n})`,
+  detachedSectionDesc: '缺少 workspaceId 的 Agent 状态事件独立展示，不会误挂到 Issue。',
+  worktreeCount: (n) => `${n} 个工作树`,
+  agentCount: (n) => `${n} 个 Agent`,
+  lastObserved: '最近观测',
+  statusBarText: (issues, attention, working, degraded) => {
+    const suffix = degraded ? ' !' : ''
+    if (attention > 0) return `Issues: ${issues} (${attention} 待处理)${suffix}`
+    if (working > 0) return `Issues: ${issues} (${working} 运行中)${suffix}`
+    return `Issues: ${issues}${suffix}`
+  },
+  statusBarTooltip: (issues, attention, working, degraded) =>
+    `Orca Issue 监控：${issues} 个唯一 Issue，${attention} 个待处理，${working} 个运行中${degraded ? '（数据源降级/不完整）' : ''}。点击刷新。`
+}
+
+export function resolveLocale(
+  setting: LanguageSetting,
+  hostLocale: string | null | undefined
+): ResolvedLocale {
+  if (setting === 'en') return 'en'
+  if (setting === 'zh-CN') return 'zh-CN'
+  if (hostLocale && hostLocale.toLowerCase().startsWith('zh')) {
+    return 'zh-CN'
+  }
+  return 'en'
+}
+
+export function getMessages(locale: ResolvedLocale): Messages {
+  return locale === 'zh-CN' ? ZH_CN : EN
+}

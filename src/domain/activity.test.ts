@@ -1,0 +1,187 @@
+import { assert, describe, test } from 'orca/testing'
+import {
+  ActivityTracker,
+  mapRawAgentState,
+  summarizeIssueActivity
+} from './activity'
+import {
+  SYNTHETIC_BASE_TIME,
+  SYNTHETIC_DETACHED_EVENT,
+  SYNTHETIC_REUSED_PANE_EVENTS
+} from '../fixtures/discovery-fixtures'
+
+describe('Live activity and attention state machine (Issue #3)', () => {
+  test('distinguishes blocked, waiting, working, idle, and unknown; finished turn is never complete', () => {
+    assert.deepEqual(mapRawAgentState('blocked'), { activityState: 'blocked', turnEnded: false })
+    assert.deepEqual(mapRawAgentState('waiting'), { activityState: 'waiting', turnEnded: false })
+    assert.deepEqual(mapRawAgentState('working'), { activityState: 'working', turnEnded: false })
+    assert.deepEqual(mapRawAgentState('done', 'success'), {
+      activityState: 'idle',
+      turnEnded: true
+    })
+    assert.deepEqual(mapRawAgentState('done', 'unconfirmed'), {
+      activityState: 'unknown',
+      turnEnded: true
+    })
+    assert.deepEqual(mapRawAgentState(undefined), { activityState: 'unknown', turnEnded: false })
+  })
+
+  test('deduplicates identical events and ignores late out-of-order events per session', () => {
+    const tracker = new ActivityTracker()
+    const first = tracker.applyEvent({
+      workspaceId: 'ws-1',
+      workspaceListId: 'ws-1',
+      paneKey: 'tab-1:pane-1',
+      terminalId: 'term-1',
+      title: 'Claude',
+      state: 'waiting',
+      receivedAt: SYNTHETIC_BASE_TIME,
+      sessionId: 'sess-1',
+      mainAgent: { state: 'waiting', stateStartedAt: SYNTHETIC_BASE_TIME - 1000 }
+    })
+    assert.equal(first.applied, true)
+
+    // Exact duplicate
+    const dup = tracker.applyEvent({
+      workspaceId: 'ws-1',
+      workspaceListId: 'ws-1',
+      paneKey: 'tab-1:pane-1',
+      terminalId: 'term-1',
+      title: 'Claude',
+      state: 'waiting',
+      receivedAt: SYNTHETIC_BASE_TIME,
+      sessionId: 'sess-1',
+      mainAgent: { state: 'waiting', stateStartedAt: SYNTHETIC_BASE_TIME - 1000 }
+    })
+    assert.equal(dup.applied, false)
+    assert.equal(dup.reason, 'duplicate')
+
+    // Late event arriving with older receivedAt must NOT overwrite current waiting state
+    const late = tracker.applyEvent({
+      workspaceId: 'ws-1',
+      workspaceListId: 'ws-1',
+      paneKey: 'tab-1:pane-1',
+      terminalId: 'term-1',
+      title: 'Claude',
+      state: 'working',
+      receivedAt: SYNTHETIC_BASE_TIME - 5_000,
+      sessionId: 'sess-1',
+      mainAgent: { state: 'working', stateStartedAt: SYNTHETIC_BASE_TIME - 6_000 }
+    })
+    assert.equal(late.applied, false)
+    assert.equal(late.reason, 'late-event')
+
+    const agents = tracker.getForWorkspace('ws-1')
+    assert.equal(agents.length, 1)
+    assert.equal(agents[0].activityState, 'waiting')
+    assert.equal(agents[0].lastObservedAt, SYNTHETIC_BASE_TIME)
+  })
+
+  test('detects a reused pane and detaches the superseded session instead of conflating them', () => {
+    const tracker = new ActivityTracker()
+    const [origEvent, replacementEvent] = SYNTHETIC_REUSED_PANE_EVENTS
+
+    const r1 = tracker.applyEvent(origEvent)
+    assert.equal(r1.applied, true)
+    assert.equal(r1.paneReusedSessionKey, null)
+
+    const r2 = tracker.applyEvent(replacementEvent)
+    assert.equal(r2.applied, true)
+    assert.equal(r2.paneReusedSessionKey, 'session:sess-original')
+
+    const agents = tracker.getForWorkspace(origEvent.workspaceListId!)
+    const original = agents.find((a) => a.sessionId === 'sess-original')
+    const replacement = agents.find((a) => a.sessionId === 'sess-replacement')
+
+    assert.ok(original)
+    assert.equal(original.paneReused, true)
+    assert.equal(original.live, false)
+    assert.equal(original.terminalId, null)
+    assert.equal(original.activityState, 'unknown')
+
+    assert.ok(replacement)
+    assert.equal(replacement.paneReused, false)
+    assert.equal(replacement.live, true)
+    assert.equal(replacement.terminalId, 'term-reused-1')
+    assert.equal(replacement.activityState, 'working')
+  })
+
+  test('isolates events with missing workspaceId into detached agents', () => {
+    const tracker = new ActivityTracker()
+    tracker.applyEvent(SYNTHETIC_DETACHED_EVENT)
+
+    const detached = tracker.getDetached()
+    assert.equal(detached.length, 1)
+    assert.equal(detached[0].workspaceId, null)
+    assert.equal(detached[0].detached, true)
+    assert.equal(detached[0].activityState, 'blocked')
+  })
+
+  test('marks vanished sessions unknown on complete snapshot and marks cached sessions stale on restart', () => {
+    const tracker = new ActivityTracker()
+    tracker.reconcileWorkspaceAgents(
+      'ws-1',
+      [
+        {
+          terminalId: 'term-1',
+          title: 'Claude',
+          agent: 'claude',
+          state: 'working',
+          stateStartedAt: SYNTHETIC_BASE_TIME - 5_000,
+          sessionId: 'sess-1'
+        }
+      ],
+      SYNTHETIC_BASE_TIME,
+      true
+    )
+
+    // Session disappears in next complete snapshot
+    tracker.reconcileWorkspaceAgents('ws-1', [], SYNTHETIC_BASE_TIME + 5_000, true)
+    const afterMissing = tracker.getForWorkspace('ws-1')
+    assert.equal(afterMissing.length, 1)
+    assert.equal(afterMissing[0].live, false)
+    assert.equal(afterMissing[0].stale, true)
+    assert.equal(afterMissing[0].activityState, 'unknown')
+
+    // Simulated worker restart restores cache as stale until live refresh
+    const restarted = new ActivityTracker()
+    restarted.restoreFromCache(afterMissing)
+    assert.equal(restarted.getAll()[0].stale, true)
+    assert.equal(restarted.getAll()[0].live, false)
+  })
+
+  test('highlights attention even when another agent on the same issue is still working', () => {
+    const tracker = new ActivityTracker()
+    tracker.reconcileWorkspaceAgents(
+      'ws-1',
+      [
+        {
+          terminalId: 't-1',
+          title: 'Agent A',
+          agent: 'claude',
+          state: 'blocked',
+          stateStartedAt: SYNTHETIC_BASE_TIME - 4_000,
+          sessionId: 's-a'
+        },
+        {
+          terminalId: 't-2',
+          title: 'Agent B',
+          agent: 'codex',
+          state: 'working',
+          stateStartedAt: SYNTHETIC_BASE_TIME - 1_000,
+          sessionId: 's-b'
+        }
+      ],
+      SYNTHETIC_BASE_TIME,
+      true
+    )
+
+    const summary = summarizeIssueActivity(tracker.getForWorkspace('ws-1'), SYNTHETIC_BASE_TIME)
+    assert.equal(summary.primaryActivity, 'blocked')
+    assert.equal(summary.needsAttention, true)
+    assert.equal(summary.hasConcurrentWork, true)
+    assert.equal(summary.counts.blocked, 1)
+    assert.equal(summary.counts.working, 1)
+    assert.equal(summary.nextAction, 'jump-blocked')
+  })
+})
