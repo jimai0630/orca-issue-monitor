@@ -73,7 +73,8 @@ function buildSyntheticSnapshot(overrides?: Partial<MonitorSnapshot>): MonitorSn
       language: 'en',
       enableCliDiscovery: true,
       showUnassignedByDefault: false,
-      enableWorkflowFeed: false
+      enableWorkflowFeed: false,
+      enableGitHubSync: false
     }
   })
 
@@ -218,7 +219,8 @@ export default defineCheck({
             language: 'en',
             enableCliDiscovery: true,
             showUnassignedByDefault: false,
-            enableWorkflowFeed: true
+            enableWorkflowFeed: true,
+            enableGitHubSync: false
           }
         })
       }

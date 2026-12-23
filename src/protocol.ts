@@ -230,6 +230,62 @@ export interface ActivityCounts {
   unknown: number
 }
 
+export type GitHubIssueState = 'open' | 'closed' | 'unknown'
+
+export type GitHubPrState = 'draft' | 'open' | 'closed-unmerged' | 'merged'
+
+export type GitHubCiState = 'passing' | 'pending' | 'failing' | 'none' | 'unknown'
+
+export type GitHubMatchConfidence = 'explicit-link' | 'exact-head-branch' | 'ambiguous'
+
+export type GitHubErrorKind =
+  | 'credentials-unavailable'
+  | 'permission-denied'
+  | 'rate-limited'
+  | 'offline'
+  | 'cli-not-found'
+  | 'query-failed'
+
+export type GitHubDeliveryPhase =
+  | 'preparing-pr'
+  | 'draft-pr'
+  | 'waiting-checks'
+  | 'checks-failing'
+  | 'awaiting-merge'
+  | 'closed-without-merge'
+  | 'merged-with-blocker'
+  | 'merged-open-issue'
+  | 'closed-no-pr'
+  | 'released'
+  | 'ambiguous-pr'
+  | 'unavailable'
+
+export interface GitHubPrSummary {
+  number: number
+  title: string | null
+  url: string
+  state: GitHubPrState
+  ciState: GitHubCiState
+  headRepoFullName: string | null
+  headBranch: string | null
+  matchConfidence: GitHubMatchConfidence
+  failedChecks: string[]
+  pendingChecks: string[]
+}
+
+export interface GitHubIssueDeliveryStatus {
+  issueState: GitHubIssueState
+  issueClosedReason: string | null
+  matchedPrs: GitHubPrSummary[]
+  ambiguousPrs: GitHubPrSummary[]
+  primaryPr: GitHubPrSummary | null
+  deliveryPhase: GitHubDeliveryPhase
+  hasRemainingWorkflowBlocker: boolean
+  stale: boolean
+  syncedAt: number | null
+  errorKind: GitHubErrorKind | null
+}
+
 export interface IssueGroup {
   canonicalKey: string
   provider: 'github'
@@ -243,6 +299,7 @@ export interface IssueGroup {
   workflowStage: WorkflowStageKind
   workflow: IssueWorkflowProgress | null
   localReadiness: LocalPrReadiness
+  github: GitHubIssueDeliveryStatus | null
   completed: boolean
   primaryActivity: ActivityState
   needsAttention: boolean
@@ -259,16 +316,19 @@ export interface SourceHealth {
   host: SourceStatus
   cli: SourceStatus
   workflowFeed: SourceStatus
+  github: SourceStatus
   hostTruncated: boolean
   cliTruncated: boolean
   omittedHosts: string[]
   lastHostSyncAt: number | null
   lastCliSyncAt: number | null
   lastWorkflowSyncAt: number | null
+  lastGitHubSyncAt: number | null
   workflowEventCount: number
   workflowRejectedCount: number
   workflowUnsupportedVersions: Array<string | number>
   workflowDegradedReason: string | null
+  githubErrorKind: GitHubErrorKind | null
   degradedReason: string | null
 }
 
@@ -277,6 +337,7 @@ export interface MonitorSettingsSnapshot {
   enableCliDiscovery: boolean
   showUnassignedByDefault: boolean
   enableWorkflowFeed: boolean
+  enableGitHubSync: boolean
 }
 
 export interface MonitorSnapshot {

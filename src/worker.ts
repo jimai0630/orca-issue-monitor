@@ -16,8 +16,11 @@ import type {
   SourceStatus
 } from './protocol'
 import { defaultCliDiscoverer, type CliDiscoverer } from './worker/cli-discovery'
+import { GitHubStatusClient, type GitHubIssueQueryTarget } from './worker/github-client'
 import { WorkflowFeedReader } from './worker/workflow-feed'
+import type { RawGitHubRepoSnapshot } from './domain/github-reconcile'
 import type { WorkflowEventV1 } from './domain/workflow-events'
+import type { GitHubErrorKind } from './protocol'
 
 const STORAGE_KEY_SNAPSHOT = 'issueMonitor.snapshot.v1'
 const STORAGE_KEY_AGENTS = 'issueMonitor.agents.v1'
@@ -29,6 +32,7 @@ const CLI_TIMEOUT_MS = 6_000
 export interface WorkerOptions {
   cliDiscoverer?: CliDiscoverer
   workflowFeedReader?: WorkflowFeedReader
+  githubClient?: GitHubStatusClient
   now?: () => number
   localeHint?: string
 }
@@ -85,7 +89,9 @@ function markSnapshotStale(snapshot: MonitorSnapshot): MonitorSnapshot {
       host: 'stale',
       cli: snapshot.sourceHealth.cli === 'disabled' ? 'disabled' : 'stale',
       workflowFeed:
-        snapshot.sourceHealth.workflowFeed === 'disabled' ? 'disabled' : 'stale'
+        snapshot.sourceHealth.workflowFeed === 'disabled' ? 'disabled' : 'stale',
+      github:
+        snapshot.sourceHealth.github === 'disabled' ? 'disabled' : 'stale'
     }
   }
 }
@@ -94,6 +100,7 @@ export class IssueMonitorWorkerController {
   private readonly orca: OrcaWorkerApi
   private readonly cliDiscoverer: CliDiscoverer
   private readonly workflowReader: WorkflowFeedReader
+  private readonly githubClient: GitHubStatusClient
   private readonly now: () => number
   private localeHint: string
   private readonly tracker = new ActivityTracker()
@@ -117,14 +124,20 @@ export class IssueMonitorWorkerController {
   private workflowRejectedCount = 0
   private workflowUnsupportedVersions: Array<string | number> = []
   private workflowDegradedReason: string | null = null
+  private githubStatus: SourceStatus = 'disabled'
+  private lastGitHubSyncAt: number | null = null
+  private githubErrorKind: GitHubErrorKind | null = null
+  private githubRepos: Map<string, RawGitHubRepoSnapshot> = new Map()
   private settings: MonitorSettingsSnapshot = {
     language: 'auto',
     enableCliDiscovery: true,
     showUnassignedByDefault: false,
-    enableWorkflowFeed: false
+    enableWorkflowFeed: false,
+    enableGitHubSync: false
   }
   private cliPath = ''
   private workflowFeedPath = ''
+  private ghPath = ''
   private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
   private inFlightRefresh: Promise<MonitorSnapshot> | null = null
   private disposed = false
@@ -134,6 +147,7 @@ export class IssueMonitorWorkerController {
     this.cliDiscoverer = options?.cliDiscoverer ?? defaultCliDiscoverer
     this.now = options?.now ?? (() => Date.now())
     this.workflowReader = options?.workflowFeedReader ?? new WorkflowFeedReader({ now: this.now })
+    this.githubClient = options?.githubClient ?? new GitHubStatusClient({ now: this.now })
     this.localeHint = options?.localeHint ?? 'en'
   }
 
@@ -240,10 +254,13 @@ export class IssueMonitorWorkerController {
             ? all.showUnassignedByDefault
             : false,
         enableWorkflowFeed:
-          typeof all.enableWorkflowFeed === 'boolean' ? all.enableWorkflowFeed : false
+          typeof all.enableWorkflowFeed === 'boolean' ? all.enableWorkflowFeed : false,
+        enableGitHubSync:
+          typeof all.enableGitHubSync === 'boolean' ? all.enableGitHubSync : false
       }
       this.cliPath = typeof all.cliPath === 'string' ? all.cliPath : ''
       this.workflowFeedPath = typeof all.workflowFeedPath === 'string' ? all.workflowFeedPath : ''
+      this.ghPath = typeof all.ghPath === 'string' ? all.ghPath : ''
     } catch {
       // Keep safe defaults if settings:own is not yet available
     }
@@ -378,6 +395,26 @@ export class IssueMonitorWorkerController {
     // 4. Reconcile live agents per workspace
     await this.reconcileAllWorkspaceAgents(syncTime)
 
+    // 5. Reconcile opt-in read-only GitHub issue, PR & CI status (batched & cached per repo)
+    const provisional = this.rebuildSnapshotFromState()
+    const ghTargets: GitHubIssueQueryTarget[] = provisional.issues.map((issue) => ({
+      host: issue.host,
+      owner: issue.owner,
+      repo: issue.repo,
+      repoFullName: issue.repoFullName,
+      number: issue.number
+    }))
+    const ghRes = await this.githubClient.sync({
+      enabled: this.settings.enableGitHubSync,
+      ghPath: this.ghPath,
+      targets: ghTargets,
+      force: reason === 'panel-button' || reason === 'manual-refresh' || reason === 'command'
+    })
+    this.githubStatus = ghRes.status
+    this.githubRepos = ghRes.repos
+    this.lastGitHubSyncAt = ghRes.lastSyncAt
+    this.githubErrorKind = ghRes.errorKind
+
     const next = this.rebuildSnapshotFromState()
     await this.publishSnapshot(next, true)
     return next
@@ -481,6 +518,10 @@ export class IssueMonitorWorkerController {
       workflowRejectedCount: this.workflowRejectedCount,
       workflowUnsupportedVersions: this.workflowUnsupportedVersions,
       workflowDegradedReason: this.workflowDegradedReason,
+      githubStatus: this.githubStatus,
+      lastGitHubSyncAt: this.lastGitHubSyncAt,
+      githubErrorKind: this.githubErrorKind,
+      githubRepos: this.githubRepos,
       agentsByWorkspace,
       detachedAgents: this.tracker.getDetached(),
       previousSnapshot: this.snapshot,
@@ -497,6 +538,7 @@ export class IssueMonitorWorkerController {
 
   private isDegraded(snapshot: MonitorSnapshot): boolean {
     const wf = snapshot.sourceHealth.workflowFeed
+    const gh = snapshot.sourceHealth.github
     return (
       this.isUnavailable(snapshot) ||
       snapshot.sourceHealth.host === 'stale' ||
@@ -506,6 +548,9 @@ export class IssueMonitorWorkerController {
       wf === 'stale' ||
       wf === 'partial' ||
       wf === 'unavailable' ||
+      gh === 'stale' ||
+      gh === 'partial' ||
+      gh === 'unavailable' ||
       snapshot.sourceHealth.hostTruncated ||
       snapshot.sourceHealth.cliTruncated
     )

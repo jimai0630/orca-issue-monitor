@@ -1,5 +1,9 @@
 import type {
   ActivityState,
+  GitHubCiState,
+  GitHubDeliveryPhase,
+  GitHubErrorKind,
+  GitHubPrState,
   LanguageSetting,
   LocalPrReadinessReason,
   LocalPrReadinessState,
@@ -58,6 +62,15 @@ export interface Messages {
   degradedHostBody: string
   degradedWorkflowTitle: string
   degradedWorkflowBody: (reason: string | null, unsupportedVersions: readonly (string | number)[]) => string
+  degradedGitHubTitle: string
+  degradedGitHubBody: (errorKind: GitHubErrorKind | null) => string
+  deliveryLabel: string
+  deliveryPhases: Record<GitHubDeliveryPhase, string>
+  prStateNames: Record<GitHubPrState, string>
+  ciStateNames: Record<GitHubCiState, string>
+  ambiguousPrHint: (prNumbers: readonly number[]) => string
+  mergedBlockerWarning: string
+  multiplePrsSummary: (count: number) => string
   loadingTitle: string
   loadingBody: string
   emptyTitle: string
@@ -215,6 +228,55 @@ const EN: Messages = {
     const detail = reason ? ` (${reason})` : ''
     return `Opt-in workflow feed could not be fully refreshed${detail}.${ver} Preserving last valid progress as stale.`
   },
+  degradedGitHubTitle: 'GitHub status sync degraded',
+  degradedGitHubBody: (errorKind) => {
+    switch (errorKind) {
+      case 'credentials-unavailable':
+        return 'GitHub CLI credentials are unavailable (`gh auth login`). Local issue tracking continues; cached GitHub status stays stale.'
+      case 'permission-denied':
+        return 'GitHub token lacks read access to one or more repositories. Local progress remains intact.'
+      case 'rate-limited':
+        return 'GitHub API rate limit reached; backing off and preserving cached status as stale.'
+      case 'offline':
+        return 'GitHub is unreachable (offline or timeout). Local issue monitoring continues normally.'
+      case 'cli-not-found':
+        return 'Local `gh` CLI executable was not found. Configure `ghPath` or disable GitHub sync.'
+      default:
+        return 'Could not refresh GitHub issue/PR status. Preserving cached status as stale.'
+    }
+  },
+  deliveryLabel: 'Delivery',
+  deliveryPhases: {
+    'preparing-pr': 'Preparing PR',
+    'draft-pr': 'Draft PR',
+    'waiting-checks': 'Waiting for CI',
+    'checks-failing': 'CI failing',
+    'awaiting-merge': 'Open PR (CI green)',
+    'closed-without-merge': 'PR closed unmerged',
+    'merged-with-blocker': 'PR merged · blocker remains',
+    'merged-open-issue': 'PR merged (issue open)',
+    'closed-no-pr': 'Issue closed (no PR)',
+    released: 'Released',
+    'ambiguous-pr': 'Ambiguous PR match',
+    unavailable: 'GitHub unavailable'
+  },
+  prStateNames: {
+    draft: 'Draft',
+    open: 'Open',
+    'closed-unmerged': 'Closed unmerged',
+    merged: 'Merged'
+  },
+  ciStateNames: {
+    passing: 'CI passing',
+    pending: 'CI pending',
+    failing: 'CI failing',
+    none: 'No CI checks',
+    unknown: 'CI unknown'
+  },
+  ambiguousPrHint: (prs) =>
+    `Ambiguous PR match (${prs.map((n) => `#${n}`).join(', ')}) — link explicitly instead of guessing`,
+  mergedBlockerWarning: 'PR is merged, but a local workflow blocker still requires attention.',
+  multiplePrsSummary: (count) => `${count} matched PRs`,
   loadingTitle: 'Loading linked issues…',
   loadingBody: 'Reading Orca workspaces, linked issues, and live agent sessions.',
   emptyTitle: 'No linked GitHub issues yet',
@@ -384,6 +446,55 @@ const ZH_CN: Messages = {
     const detail = reason ? `（${reason}）` : ''
     return `可选本地工作流进度源未能完整刷新${detail}。${ver}已保留上次有效记录并标记为过期。`
   },
+  degradedGitHubTitle: 'GitHub 状态同步已降级',
+  degradedGitHubBody: (errorKind) => {
+    switch (errorKind) {
+      case 'credentials-unavailable':
+        return '本地 `gh` 凭据不可用（请先执行 gh auth login）。本地监控正常运行，已有远端状态保留为过期。'
+      case 'permission-denied':
+        return '当前 GitHub 凭据缺少部分仓库只读权限。本地进度展示不受影响。'
+      case 'rate-limited':
+        return '已触发 GitHub API 速率限制，已自动退避并保留上次缓存状态为过期。'
+      case 'offline':
+        return '当前离线或无法连接 GitHub，本地工作树与 Agent 监控正常运行。'
+      case 'cli-not-found':
+        return '未找到本地 `gh` 命令，可在设置中配置 ghPath 或关闭 GitHub 同步。'
+      default:
+        return '未能刷新 GitHub Issue/PR 状态，已有远端缓存保留为过期。'
+    }
+  },
+  deliveryLabel: '交付',
+  deliveryPhases: {
+    'preparing-pr': '准备 PR 中',
+    'draft-pr': '草稿 PR',
+    'waiting-checks': '等待 CI 检查',
+    'checks-failing': 'CI 失败',
+    'awaiting-merge': 'PR 待合并（CI 通过）',
+    'closed-without-merge': 'PR 已关闭未合并',
+    'merged-with-blocker': 'PR 已合并·仍有本地阻塞',
+    'merged-open-issue': 'PR 已合并（Issue 未关）',
+    'closed-no-pr': 'Issue 已关闭（无 PR）',
+    released: '已交付完成',
+    'ambiguous-pr': 'PR 匹配不明确',
+    unavailable: 'GitHub 不可用'
+  },
+  prStateNames: {
+    draft: '草稿',
+    open: '开启',
+    'closed-unmerged': '已关闭未合并',
+    merged: '已合并'
+  },
+  ciStateNames: {
+    passing: 'CI 通过',
+    pending: 'CI 进行中',
+    failing: 'CI 失败',
+    none: '无 CI 检查',
+    unknown: 'CI 未知'
+  },
+  ambiguousPrHint: (prs) =>
+    `存在不明确的候选 PR（${prs.map((n) => `#${n}`).join('、')}），未做猜测，请显式关联`,
+  mergedBlockerWarning: '远端 PR 已合并，但本地工作流仍存在未解决的阻塞项，请复核。',
+  multiplePrsSummary: (count) => `已匹配 ${count} 个 PR`,
   loadingTitle: '正在加载关联 Issue…',
   loadingBody: '正在读取 Orca 工作树、关联 Issue 与实时 Agent 会话。',
   emptyTitle: '暂无已关联的 GitHub Issue',

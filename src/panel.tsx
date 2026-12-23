@@ -29,6 +29,7 @@ import { selectVisibleIssues } from './domain/grouping'
 import { getMessages, resolveLocale, type Messages } from './i18n'
 import type {
   ActivityState,
+  GitHubDeliveryPhase,
   IssueGroup,
   LanguageSetting,
   LocalPrReadinessState,
@@ -83,11 +84,17 @@ function sourceTone(status: SourceStatus): Tone {
 }
 
 function overallSourceStatus(snap: MonitorSnapshot): SourceStatus {
-  const { host, cli, workflowFeed } = snap.sourceHealth
+  const { host, cli, workflowFeed, github } = snap.sourceHealth
   if (host === 'unavailable') return 'unavailable'
-  if (host === 'partial' || cli === 'partial' || workflowFeed === 'partial') return 'partial'
-  if (cli === 'unavailable' || workflowFeed === 'unavailable') return 'unavailable'
-  if (host === 'stale' || cli === 'stale' || workflowFeed === 'stale') return 'stale'
+  if (host === 'partial' || cli === 'partial' || workflowFeed === 'partial' || github === 'partial') {
+    return 'partial'
+  }
+  if (cli === 'unavailable' || workflowFeed === 'unavailable' || github === 'unavailable') {
+    return 'unavailable'
+  }
+  if (host === 'stale' || cli === 'stale' || workflowFeed === 'stale' || github === 'stale') {
+    return 'stale'
+  }
   if (cli === 'disabled') return 'disabled'
   return 'ok'
 }
@@ -189,13 +196,21 @@ function renderDegradedCallout(snap: MonitorSnapshot, m: Messages) {
       </Callout>
     )
   }
-  const { workflowFeed, workflowDegradedReason, workflowUnsupportedVersions } = snap.sourceHealth
+  const { workflowFeed, workflowDegradedReason, workflowUnsupportedVersions, github, githubErrorKind } =
+    snap.sourceHealth
   if (workflowFeed === 'stale' || workflowFeed === 'unavailable' || workflowFeed === 'partial') {
     return (
       <Callout tone="warning" icon="warning" title={m.degradedWorkflowTitle}>
         <Text size="xs">
           {m.degradedWorkflowBody(workflowDegradedReason, workflowUnsupportedVersions)}
         </Text>
+      </Callout>
+    )
+  }
+  if (github === 'stale' || github === 'unavailable' || github === 'partial') {
+    return (
+      <Callout tone="warning" icon="warning" title={m.degradedGitHubTitle}>
+        <Text size="xs">{m.degradedGitHubBody(githubErrorKind)}</Text>
       </Callout>
     )
   }
@@ -222,6 +237,27 @@ function readinessTone(state: LocalPrReadinessState): Tone {
     case 'not-ready':
       return 'warning'
     case 'not-applicable':
+      return 'neutral'
+  }
+}
+
+function deliveryTone(phase: GitHubDeliveryPhase): Tone {
+  switch (phase) {
+    case 'released':
+    case 'awaiting-merge':
+      return 'success'
+    case 'checks-failing':
+    case 'merged-with-blocker':
+      return 'danger'
+    case 'waiting-checks':
+    case 'ambiguous-pr':
+    case 'closed-without-merge':
+    case 'unavailable':
+      return 'warning'
+    case 'draft-pr':
+    case 'merged-open-issue':
+      return 'accent'
+    default:
       return 'neutral'
   }
 }
@@ -277,6 +313,11 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
               {`${m.readinessLabel}: ${m.readinessStates[issue.localReadiness.state]}`}
             </Badge>
           ) : null}
+          {issue.github ? (
+            <Badge tone={deliveryTone(issue.github.deliveryPhase)}>
+              {`${m.deliveryLabel}: ${m.deliveryPhases[issue.github.deliveryPhase]}`}
+            </Badge>
+          ) : null}
           <Text size="xs" muted>
             {`${m.worktreeCount(issue.worktrees.length)} · ${m.agentCount(issue.agents.length)}`}
           </Text>
@@ -284,6 +325,26 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
             <Badge tone="accent">{m.concurrentWorkHint(issue.counts.working)}</Badge>
           ) : null}
         </Row>
+
+        {issue.github ? (
+          <Stack gap="none">
+            {issue.github.primaryPr ? (
+              <Text size="xs" muted>
+                {`PR #${issue.github.primaryPr.number} (${m.prStateNames[issue.github.primaryPr.state]} · ${m.ciStateNames[issue.github.primaryPr.ciState]})${issue.github.matchedPrs.length > 1 ? ` · ${m.multiplePrsSummary(issue.github.matchedPrs.length)}` : ''}`}
+              </Text>
+            ) : null}
+            {issue.github.deliveryPhase === 'merged-with-blocker' ? (
+              <Text size="xs" tone="danger">
+                {m.mergedBlockerWarning}
+              </Text>
+            ) : null}
+            {issue.github.ambiguousPrs.length > 0 ? (
+              <Text size="xs" tone="warning">
+                {m.ambiguousPrHint(issue.github.ambiguousPrs.map((p) => p.number))}
+              </Text>
+            ) : null}
+          </Stack>
+        ) : null}
 
         {issue.localReadiness.state !== 'not-applicable' &&
         (issue.localReadiness.reasons.length > 0 ||

@@ -14,7 +14,8 @@ const DEFAULT_SETTINGS = {
   language: 'en' as const,
   enableCliDiscovery: true,
   showUnassignedByDefault: false,
-  enableWorkflowFeed: false
+  enableWorkflowFeed: false,
+  enableGitHubSync: false
 }
 
 function buildAgentsMap() {

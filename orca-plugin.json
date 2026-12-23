@@ -91,6 +91,21 @@
         "type": "string",
         "default": "",
         "placeholder": "/path/to/workflow-feed.jsonl"
+      },
+      {
+        "key": "enableGitHubSync",
+        "title": "Reconcile GitHub Issue, PR & CI Status (Opt-In, Read-Only)",
+        "description": "Optionally query GitHub read-only via your local `gh` CLI to reconcile issue state, PR state, and CI checks with local progress. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "ghPath",
+        "title": "GitHub CLI Executable Path",
+        "description": "Optional path to the local `gh` executable when it is not on PATH.",
+        "type": "string",
+        "default": "",
+        "placeholder": "gh"
       }
     ]
   },

@@ -1,5 +1,6 @@
 import type {
   AgentRecord,
+  GitHubErrorKind,
   IssueGroup,
   MonitorSettingsSnapshot,
   MonitorSnapshot,
@@ -10,6 +11,7 @@ import type {
   WorktreeSummary
 } from '../protocol'
 import { activityPriority, sortAgents, summarizeIssueActivity, type HostWorkspaceStatus } from './activity'
+import { reconcileGitHubIssueStatus, type RawGitHubRepoSnapshot } from './github-reconcile'
 import { extractWorktreeIssueLinks, type CliWorktreeRecord } from './identity'
 import type { WorkflowEventV1 } from './workflow-events'
 import { deriveLocalPrReadiness } from './pr-readiness'
@@ -57,6 +59,10 @@ export interface ReconcileInput {
   workflowRejectedCount?: number
   workflowUnsupportedVersions?: readonly (string | number)[]
   workflowDegradedReason?: string | null
+  githubStatus?: SourceStatus
+  lastGitHubSyncAt?: number | null
+  githubErrorKind?: GitHubErrorKind | null
+  githubRepos?: ReadonlyMap<string, RawGitHubRepoSnapshot>
   agentsByWorkspace: ReadonlyMap<string, readonly AgentRecord[]>
   detachedAgents: readonly AgentRecord[]
   previousSnapshot: MonitorSnapshot | null
@@ -412,9 +418,36 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       feedStale: Boolean(input.workflowFeedStale)
     })
 
+    const ghRepoKey = `${bucket.host.toLowerCase()}::${bucket.repoFullName.toLowerCase()}`
+    const repoSnapshot = input.githubRepos?.get(ghRepoKey) ?? null
+    const github = reconcileGitHubIssueStatus({
+      issueNumber: bucket.number,
+      repoFullName: bucket.repoFullName,
+      repoSnapshot,
+      worktrees,
+      workflow,
+      localReadiness,
+      agents: allAgents
+    })
+
     const workflowAttention = workflow ? pauseNeedsAttention(workflow.pause) : false
-    const needsAttention = summary.needsAttention || workflowAttention
+    const githubAttention =
+      github !== null &&
+      (github.deliveryPhase === 'checks-failing' ||
+        github.deliveryPhase === 'merged-with-blocker' ||
+        github.deliveryPhase === 'ambiguous-pr')
+    const needsAttention = summary.needsAttention || workflowAttention || githubAttention
     const hasConcurrentWork = needsAttention && summary.counts.working > 0
+
+    // Issue is marked completed ONLY when GitHub confirms closure, NO workflow blocker remains,
+    // and NO active working/attention agent remains. A merged PR NEVER hides a workflow blocker!
+    const completed =
+      bucket.completed ||
+      (github !== null &&
+        github.issueState === 'closed' &&
+        !github.hasRemainingWorkflowBlocker &&
+        !needsAttention &&
+        summary.counts.working === 0)
 
     let nextAction: NextActionKind = summary.nextAction
     if (workflow?.pause) {
@@ -454,7 +487,8 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       workflowStage: workflow ? workflow.stage : 'local-preview',
       workflow,
       localReadiness,
-      completed: bucket.completed,
+      github,
+      completed,
       primaryActivity: summary.primaryActivity,
       needsAttention,
       hasConcurrentWork,
@@ -490,16 +524,19 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     host: input.hostTruncated ? 'partial' : input.hostStatus,
     cli: input.cliTruncated && input.cliStatus === 'ok' ? 'partial' : input.cliStatus,
     workflowFeed: input.workflowFeedStatus ?? 'disabled',
+    github: input.githubStatus ?? 'disabled',
     hostTruncated: input.hostTruncated,
     cliTruncated: input.cliTruncated,
     omittedHosts: [...input.omittedHosts],
     lastHostSyncAt: input.lastHostSyncAt,
     lastCliSyncAt: input.lastCliSyncAt,
     lastWorkflowSyncAt: input.lastWorkflowSyncAt ?? null,
+    lastGitHubSyncAt: input.lastGitHubSyncAt ?? null,
     workflowEventCount: input.workflowEventCount ?? 0,
     workflowRejectedCount: input.workflowRejectedCount ?? 0,
     workflowUnsupportedVersions: [...(input.workflowUnsupportedVersions ?? [])],
     workflowDegradedReason: input.workflowDegradedReason ?? null,
+    githubErrorKind: input.githubErrorKind ?? null,
     degradedReason: input.degradedReason
   }
 

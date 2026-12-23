@@ -159,7 +159,8 @@ describe('Workflow stage history, review rounds and pending pauses (Issue #8)', 
         language: 'en',
         enableCliDiscovery: true,
         showUnassignedByDefault: false,
-        enableWorkflowFeed: true
+        enableWorkflowFeed: true,
+        enableGitHubSync: false
       }
     })
 

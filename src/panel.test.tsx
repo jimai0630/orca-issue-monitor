@@ -57,7 +57,8 @@ function buildSnapshot(overrides?: Partial<MonitorSnapshot>): MonitorSnapshot {
       language: 'auto',
       enableCliDiscovery: true,
       showUnassignedByDefault: false,
-      enableWorkflowFeed: false
+      enableWorkflowFeed: false,
+      enableGitHubSync: false
     }
   })
 
@@ -336,7 +337,8 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
         language: 'en',
         enableCliDiscovery: true,
         showUnassignedByDefault: false,
-        enableWorkflowFeed: true
+        enableWorkflowFeed: true,
+        enableGitHubSync: false
       }
     })
 
@@ -390,6 +392,74 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(navRequests.length, 1)
     assert.ok(navRequests[0].sessionId)
 
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('renders GitHub delivery phases, merged-with-blocker warning, and offline degraded banner (Issue #10)', async () => {
+    const base = buildSnapshot()
+    const withGitHub: MonitorSnapshot = {
+      ...base,
+      issues: [
+        {
+          ...base.issues[0],
+          github: {
+            issueState: 'closed',
+            issueClosedReason: 'COMPLETED',
+            matchedPrs: [
+              {
+                number: 105,
+                title: 'Fix reconnect queue',
+                url: 'https://github.com/acme/alpha/pull/105',
+                state: 'merged',
+                ciState: 'passing',
+                headRepoFullName: 'acme/alpha',
+                headBranch: 'feat/issue-42-api',
+                matchConfidence: 'explicit-link',
+                failedChecks: [],
+                pendingChecks: []
+              }
+            ],
+            ambiguousPrs: [],
+            primaryPr: {
+              number: 105,
+              title: 'Fix reconnect queue',
+              url: 'https://github.com/acme/alpha/pull/105',
+              state: 'merged',
+              ciState: 'passing',
+              headRepoFullName: 'acme/alpha',
+              headBranch: 'feat/issue-42-api',
+              matchConfidence: 'explicit-link',
+              failedChecks: [],
+              pendingChecks: []
+            },
+            deliveryPhase: 'merged-with-blocker',
+            hasRemainingWorkflowBlocker: true,
+            stale: true,
+            syncedAt: SYNTHETIC_BASE_TIME - 30_000,
+            errorKind: 'offline'
+          }
+        }
+      ],
+      sourceHealth: {
+        ...base.sourceHealth,
+        github: 'stale',
+        githubErrorKind: 'offline'
+      }
+    }
+
+    panel = await mount(panelModule, {
+      host: mockHost({ requests: { 'issues.snapshot': () => withGitHub } }),
+      theme: 'dark',
+      locale: 'en-US'
+    })
+
+    assert.ok(panel.find({ type: 'Callout', text: /GitHub status sync degraded/ }))
+    assert.ok(panel.find({ text: /GitHub is unreachable/i }))
+    assert.ok(panel.find({ text: 'Delivery: PR merged · blocker remains' }))
+    assert.ok(panel.find({ text: /PR #105 \(Merged · CI passing\)/ }))
+    assert.ok(panel.find({ text: /local workflow blocker still requires attention/i }))
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])

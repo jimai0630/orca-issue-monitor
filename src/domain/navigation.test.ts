@@ -38,7 +38,8 @@ function makeSnapshot() {
       language: 'en',
       enableCliDiscovery: true,
       showUnassignedByDefault: false,
-      enableWorkflowFeed: false
+      enableWorkflowFeed: false,
+      enableGitHubSync: false
     }
   })
 }
