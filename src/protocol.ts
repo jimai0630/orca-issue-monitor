@@ -127,11 +127,17 @@ export interface IssueGroup {
 export interface SourceHealth {
   host: SourceStatus
   cli: SourceStatus
+  workflowFeed: SourceStatus
   hostTruncated: boolean
   cliTruncated: boolean
   omittedHosts: string[]
   lastHostSyncAt: number | null
   lastCliSyncAt: number | null
+  lastWorkflowSyncAt: number | null
+  workflowEventCount: number
+  workflowRejectedCount: number
+  workflowUnsupportedVersions: Array<string | number>
+  workflowDegradedReason: string | null
   degradedReason: string | null
 }
 
@@ -139,6 +145,7 @@ export interface MonitorSettingsSnapshot {
   language: LanguageSetting
   enableCliDiscovery: boolean
   showUnassignedByDefault: boolean
+  enableWorkflowFeed: boolean
 }
 
 export interface MonitorSnapshot {

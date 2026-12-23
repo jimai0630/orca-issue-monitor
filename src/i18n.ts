@@ -38,6 +38,8 @@ export interface Messages {
   degradedPartialBody: string
   degradedHostTitle: string
   degradedHostBody: string
+  degradedWorkflowTitle: string
+  degradedWorkflowBody: (reason: string | null, unsupportedVersions: readonly (string | number)[]) => string
   loadingTitle: string
   loadingBody: string
   emptyTitle: string
@@ -128,6 +130,15 @@ const EN: Messages = {
   degradedHostTitle: 'Orca Host API degraded',
   degradedHostBody:
     'Could not read the latest workspace list. Displaying last known state as stale.',
+  degradedWorkflowTitle: 'Workflow feed degraded or stale',
+  degradedWorkflowBody: (reason, unsupportedVersions) => {
+    const ver =
+      unsupportedVersions.length > 0
+        ? ` Unsupported schema version(s): ${unsupportedVersions.join(', ')}.`
+        : ''
+    const detail = reason ? ` (${reason})` : ''
+    return `Opt-in workflow feed could not be fully refreshed${detail}.${ver} Preserving last valid progress as stale.`
+  },
   loadingTitle: 'Loading linked issues…',
   loadingBody: 'Reading Orca workspaces, linked issues, and live agent sessions.',
   emptyTitle: 'No linked GitHub issues yet',
@@ -230,6 +241,15 @@ const ZH_CN: Messages = {
     '本机实时 Issue 正常显示；未返回条目保留为过期状态，绝不误标为已完成。',
   degradedHostTitle: 'Orca Host API 暂不可用',
   degradedHostBody: '未能拉取最新工作树列表，当前展示上次缓存并标记为过期。',
+  degradedWorkflowTitle: '工作流进度源已降级或过期',
+  degradedWorkflowBody: (reason, unsupportedVersions) => {
+    const ver =
+      unsupportedVersions.length > 0
+        ? ` 检测到不支持的 Schema 版本：${unsupportedVersions.join(', ')}。`
+        : ''
+    const detail = reason ? `（${reason}）` : ''
+    return `可选本地工作流进度源未能完整刷新${detail}。${ver}已保留上次有效记录并标记为过期。`
+  },
   loadingTitle: '正在加载关联 Issue…',
   loadingBody: '正在读取 Orca 工作树、关联 Issue 与实时 Agent 会话。',
   emptyTitle: '暂无已关联的 GitHub Issue',

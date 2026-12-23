@@ -1,3 +1,6 @@
+import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
 import {
   SYNTHETIC_AGENTS_BY_WORKSPACE,
@@ -6,6 +9,7 @@ import {
   SYNTHETIC_HOST_WORKSPACES,
   SYNTHETIC_PROJECTS
 } from './fixtures/discovery-fixtures'
+import { WORKFLOW_FIXTURE_SNAPSHOT_ENVELOPE } from './fixtures/workflow-fixtures'
 import { parseCliWorktreeListOutput } from './worker/cli-discovery'
 import * as main from './worker'
 import { activateWithOptions, deactivate } from './worker'
@@ -175,10 +179,97 @@ describe('Issue Monitor worker integration', () => {
     const worker = await mountWorker(main, { host })
     const snap = await worker.request('issues.snapshot')
     assert.equal(snap.sourceHealth.cli, 'disabled')
+    assert.equal(snap.sourceHealth.workflowFeed, 'disabled')
+    assert.equal(snap.settings.enableWorkflowFeed, false)
     assert.equal(snap.uniqueIssueCount, 0)
     assert.equal(snap.unassignedWorkspaces.length, 1)
     assert.equal(snap.unassignedWorkspaces[0].agents.length, 2)
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
+  })
+
+  test('loads opt-in bounded workflow feed and recovers cached workflow events as stale on restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orca-issue-monitor-worker-wf-'))
+    const feedPath = join(dir, 'snapshot.json')
+    try {
+      await writeFile(feedPath, JSON.stringify(WORKFLOW_FIXTURE_SNAPSHOT_ENVELOPE), 'utf8')
+
+      const host = mockHost({
+        settings: {
+          language: 'en',
+          enableCliDiscovery: true,
+          showUnassignedByDefault: false,
+          enableWorkflowFeed: true,
+          workflowFeedPath: feedPath
+        },
+        results: {
+          'workspace.list': { workspaces: SYNTHETIC_HOST_WORKSPACES, truncated: false },
+          'project.list': { projects: SYNTHETIC_PROJECTS, truncated: false },
+          'agents.list': ({ workspaceId }: { workspaceId?: string }) => ({
+            agents: workspaceId ? SYNTHETIC_AGENTS_BY_WORKSPACE[workspaceId] ?? [] : []
+          }),
+          'statusBar.update': { ok: true }
+        }
+      })
+
+      const worker = await mountWorker(
+        {
+          default: (orca) =>
+            activateWithOptions(orca, {
+              now: () => SYNTHETIC_BASE_TIME,
+              cliDiscoverer: async () => ({
+                status: 'ok',
+                worktrees: SYNTHETIC_CLI_WORKTREES,
+                truncated: false,
+                omittedHosts: [],
+                reason: null,
+                observedAt: SYNTHETIC_BASE_TIME
+              })
+            }),
+          deactivate
+        },
+        { host }
+      )
+
+      const snap = await worker.request('issues.snapshot')
+      assert.equal(snap.sourceHealth.workflowFeed, 'ok')
+      assert.equal(
+        snap.sourceHealth.workflowEventCount,
+        WORKFLOW_FIXTURE_SNAPSHOT_ENVELOPE.events.length
+      )
+      await worker.deactivate()
+
+      // Remove source file and restart worker -> recovers cached workflow events as stale
+      await unlink(feedPath)
+      const restarted = await mountWorker(
+        {
+          default: (orca) =>
+            activateWithOptions(orca, {
+              now: () => SYNTHETIC_BASE_TIME + 15_000,
+              cliDiscoverer: async () => ({
+                status: 'ok',
+                worktrees: SYNTHETIC_CLI_WORKTREES,
+                truncated: false,
+                omittedHosts: [],
+                reason: null,
+                observedAt: SYNTHETIC_BASE_TIME + 15_000
+              })
+            }),
+          deactivate
+        },
+        { host }
+      )
+
+      const recovered = await restarted.request('issues.snapshot')
+      assert.equal(recovered.sourceHealth.workflowFeed, 'stale')
+      assert.equal(recovered.sourceHealth.workflowDegradedReason, 'source-unavailable')
+      assert.equal(
+        recovered.sourceHealth.workflowEventCount,
+        WORKFLOW_FIXTURE_SNAPSHOT_ENVELOPE.events.length
+      )
+      await restarted.deactivate()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

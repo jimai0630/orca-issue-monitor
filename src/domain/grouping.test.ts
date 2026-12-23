@@ -13,7 +13,8 @@ import {
 const DEFAULT_SETTINGS = {
   language: 'en' as const,
   enableCliDiscovery: true,
-  showUnassignedByDefault: false
+  showUnassignedByDefault: false,
+  enableWorkflowFeed: false
 }
 
 function buildAgentsMap() {

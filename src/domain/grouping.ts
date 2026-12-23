@@ -45,6 +45,12 @@ export interface ReconcileInput {
   degradedReason: string | null
   lastHostSyncAt: number | null
   lastCliSyncAt: number | null
+  workflowFeedStatus?: SourceStatus
+  lastWorkflowSyncAt?: number | null
+  workflowEventCount?: number
+  workflowRejectedCount?: number
+  workflowUnsupportedVersions?: readonly (string | number)[]
+  workflowDegradedReason?: string | null
   agentsByWorkspace: ReadonlyMap<string, readonly AgentRecord[]>
   detachedAgents: readonly AgentRecord[]
   previousSnapshot: MonitorSnapshot | null
@@ -406,11 +412,17 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
   const sourceHealth: SourceHealth = {
     host: input.hostTruncated ? 'partial' : input.hostStatus,
     cli: input.cliTruncated && input.cliStatus === 'ok' ? 'partial' : input.cliStatus,
+    workflowFeed: input.workflowFeedStatus ?? 'disabled',
     hostTruncated: input.hostTruncated,
     cliTruncated: input.cliTruncated,
     omittedHosts: [...input.omittedHosts],
     lastHostSyncAt: input.lastHostSyncAt,
     lastCliSyncAt: input.lastCliSyncAt,
+    lastWorkflowSyncAt: input.lastWorkflowSyncAt ?? null,
+    workflowEventCount: input.workflowEventCount ?? 0,
+    workflowRejectedCount: input.workflowRejectedCount ?? 0,
+    workflowUnsupportedVersions: [...(input.workflowUnsupportedVersions ?? [])],
+    workflowDegradedReason: input.workflowDegradedReason ?? null,
     degradedReason: input.degradedReason
   }
 

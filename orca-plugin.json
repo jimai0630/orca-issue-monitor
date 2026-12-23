@@ -76,6 +76,21 @@
         "description": "Keep unlinked or ambiguous workspaces expanded in the sidebar.",
         "type": "boolean",
         "default": false
+      },
+      {
+        "key": "enableWorkflowFeed",
+        "title": "Read Local Workflow Progress Feed (Opt-In)",
+        "description": "Optionally read versioned (v1) workflow stages, review rounds, and pending decisions from a user-selected local file or folder. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "workflowFeedPath",
+        "title": "Local Workflow Feed Path",
+        "description": "Absolute path to a bounded local workflow feed (.jsonl, .ndjson, .json file, or flat directory). Symlinks and path traversal are rejected.",
+        "type": "string",
+        "default": "",
+        "placeholder": "/path/to/workflow-feed.jsonl"
       }
     ]
   },

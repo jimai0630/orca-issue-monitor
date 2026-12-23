@@ -81,11 +81,11 @@ function sourceTone(status: SourceStatus): Tone {
 }
 
 function overallSourceStatus(snap: MonitorSnapshot): SourceStatus {
-  const { host, cli } = snap.sourceHealth
+  const { host, cli, workflowFeed } = snap.sourceHealth
   if (host === 'unavailable') return 'unavailable'
-  if (host === 'partial' || cli === 'partial') return 'partial'
-  if (cli === 'unavailable') return 'unavailable'
-  if (host === 'stale' || cli === 'stale') return 'stale'
+  if (host === 'partial' || cli === 'partial' || workflowFeed === 'partial') return 'partial'
+  if (cli === 'unavailable' || workflowFeed === 'unavailable') return 'unavailable'
+  if (host === 'stale' || cli === 'stale' || workflowFeed === 'stale') return 'stale'
   if (cli === 'disabled') return 'disabled'
   return 'ok'
 }
@@ -184,6 +184,16 @@ function renderDegradedCallout(snap: MonitorSnapshot, m: Messages) {
     return (
       <Callout tone="warning" icon="warning" title={m.degradedPartialTitle}>
         <Text size="xs">{m.degradedPartialBody}</Text>
+      </Callout>
+    )
+  }
+  const { workflowFeed, workflowDegradedReason, workflowUnsupportedVersions } = snap.sourceHealth
+  if (workflowFeed === 'stale' || workflowFeed === 'unavailable' || workflowFeed === 'partial') {
+    return (
+      <Callout tone="warning" icon="warning" title={m.degradedWorkflowTitle}>
+        <Text size="xs">
+          {m.degradedWorkflowBody(workflowDegradedReason, workflowUnsupportedVersions)}
+        </Text>
       </Callout>
     )
   }

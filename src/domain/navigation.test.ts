@@ -34,7 +34,12 @@ function makeSnapshot() {
     ),
     detachedAgents: [],
     previousSnapshot: null,
-    settings: { language: 'en', enableCliDiscovery: true, showUnassignedByDefault: false }
+    settings: {
+      language: 'en',
+      enableCliDiscovery: true,
+      showUnassignedByDefault: false,
+      enableWorkflowFeed: false
+    }
   })
 }
 

@@ -43,7 +43,8 @@ function buildSyntheticSnapshot(overrides?: Partial<MonitorSnapshot>): MonitorSn
     settings: {
       language: 'en',
       enableCliDiscovery: true,
-      showUnassignedByDefault: false
+      showUnassignedByDefault: false,
+      enableWorkflowFeed: false
     }
   })
 

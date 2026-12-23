@@ -16,15 +16,19 @@ import type {
   SourceStatus
 } from './protocol'
 import { defaultCliDiscoverer, type CliDiscoverer } from './worker/cli-discovery'
+import { WorkflowFeedReader } from './worker/workflow-feed'
+import type { WorkflowEventV1 } from './domain/workflow-events'
 
 const STORAGE_KEY_SNAPSHOT = 'issueMonitor.snapshot.v1'
 const STORAGE_KEY_AGENTS = 'issueMonitor.agents.v1'
+const STORAGE_KEY_WORKFLOW = 'issueMonitor.workflow.v1'
 const STATUS_BAR_ITEM_ID = 'issue-summary'
 const CLI_WORKTREE_LIMIT = 200
 const CLI_TIMEOUT_MS = 6_000
 
 export interface WorkerOptions {
   cliDiscoverer?: CliDiscoverer
+  workflowFeedReader?: WorkflowFeedReader
   now?: () => number
   localeHint?: string
 }
@@ -33,6 +37,12 @@ interface StoredAgentCache {
   version: 1
   savedAt: number
   agents: AgentRecord[]
+}
+
+interface StoredWorkflowCache {
+  version: 1
+  savedAt: number
+  events: WorkflowEventV1[]
 }
 
 function normalizeLanguage(value: unknown): LanguageSetting {
@@ -73,7 +83,9 @@ function markSnapshotStale(snapshot: MonitorSnapshot): MonitorSnapshot {
     sourceHealth: {
       ...snapshot.sourceHealth,
       host: 'stale',
-      cli: snapshot.sourceHealth.cli === 'disabled' ? 'disabled' : 'stale'
+      cli: snapshot.sourceHealth.cli === 'disabled' ? 'disabled' : 'stale',
+      workflowFeed:
+        snapshot.sourceHealth.workflowFeed === 'disabled' ? 'disabled' : 'stale'
     }
   }
 }
@@ -81,6 +93,7 @@ function markSnapshotStale(snapshot: MonitorSnapshot): MonitorSnapshot {
 export class IssueMonitorWorkerController {
   private readonly orca: OrcaWorkerApi
   private readonly cliDiscoverer: CliDiscoverer
+  private readonly workflowReader: WorkflowFeedReader
   private readonly now: () => number
   private localeHint: string
   private readonly tracker = new ActivityTracker()
@@ -98,12 +111,21 @@ export class IssueMonitorWorkerController {
   private degradedReason: string | null = null
   private lastHostSyncAt: number | null = null
   private lastCliSyncAt: number | null = null
+  private workflowEvents: WorkflowEventV1[] = []
+  private workflowFeedStatus: SourceStatus = 'disabled'
+  private lastWorkflowSyncAt: number | null = null
+  private workflowRejectedCount = 0
+  private workflowUnsupportedVersions: Array<string | number> = []
+  private workflowDegradedReason: string | null = null
   private settings: MonitorSettingsSnapshot = {
     language: 'auto',
     enableCliDiscovery: true,
-    showUnassignedByDefault: false
+    showUnassignedByDefault: false,
+    enableWorkflowFeed: false
   }
   private cliPath = ''
+  private workflowFeedPath = ''
+  private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
   private inFlightRefresh: Promise<MonitorSnapshot> | null = null
   private disposed = false
 
@@ -111,6 +133,7 @@ export class IssueMonitorWorkerController {
     this.orca = orca
     this.cliDiscoverer = options?.cliDiscoverer ?? defaultCliDiscoverer
     this.now = options?.now ?? (() => Date.now())
+    this.workflowReader = options?.workflowFeedReader ?? new WorkflowFeedReader({ now: this.now })
     this.localeHint = options?.localeHint ?? 'en'
   }
 
@@ -190,6 +213,11 @@ export class IssueMonitorWorkerController {
 
   dispose(): void {
     this.disposed = true
+    if (this.watchDebounceTimer !== null) {
+      clearTimeout(this.watchDebounceTimer)
+      this.watchDebounceTimer = null
+    }
+    this.workflowReader.stopWatch()
     for (const d of this.disposables) {
       try {
         d.dispose()
@@ -210,9 +238,12 @@ export class IssueMonitorWorkerController {
         showUnassignedByDefault:
           typeof all.showUnassignedByDefault === 'boolean'
             ? all.showUnassignedByDefault
-            : false
+            : false,
+        enableWorkflowFeed:
+          typeof all.enableWorkflowFeed === 'boolean' ? all.enableWorkflowFeed : false
       }
       this.cliPath = typeof all.cliPath === 'string' ? all.cliPath : ''
+      this.workflowFeedPath = typeof all.workflowFeedPath === 'string' ? all.workflowFeedPath : ''
     } catch {
       // Keep safe defaults if settings:own is not yet available
     }
@@ -220,9 +251,10 @@ export class IssueMonitorWorkerController {
 
   private async restoreCache(): Promise<void> {
     try {
-      const [cachedSnap, cachedAgents] = await Promise.all([
+      const [cachedSnap, cachedAgents, cachedWorkflow] = await Promise.all([
         this.orca.storage.get(STORAGE_KEY_SNAPSHOT),
-        this.orca.storage.get(STORAGE_KEY_AGENTS)
+        this.orca.storage.get(STORAGE_KEY_AGENTS),
+        this.orca.storage.get(STORAGE_KEY_WORKFLOW)
       ])
       if (
         cachedAgents &&
@@ -231,6 +263,17 @@ export class IssueMonitorWorkerController {
         Array.isArray((cachedAgents as unknown as StoredAgentCache).agents)
       ) {
         this.tracker.restoreFromCache((cachedAgents as unknown as StoredAgentCache).agents)
+      }
+      if (
+        cachedWorkflow &&
+        typeof cachedWorkflow === 'object' &&
+        'events' in cachedWorkflow &&
+        Array.isArray((cachedWorkflow as unknown as StoredWorkflowCache).events)
+      ) {
+        const wf = cachedWorkflow as unknown as StoredWorkflowCache
+        this.workflowReader.restoreFromCache(wf.events, wf.savedAt ?? null)
+        this.workflowEvents = this.workflowReader.getLastValidEvents()
+        this.lastWorkflowSyncAt = wf.savedAt ?? null
       }
       if (isMonitorSnapshot(cachedSnap)) {
         this.snapshot = markSnapshotStale(cachedSnap)
@@ -307,7 +350,32 @@ export class IssueMonitorWorkerController {
       }
     }
 
-    // 3. Reconcile live agents per workspace
+    // 3. Read opt-in bounded local workflow progress feed (never runs when disabled)
+    const wfRes = await this.workflowReader.read({
+      enabled: this.settings.enableWorkflowFeed,
+      path: this.workflowFeedPath
+    })
+    this.workflowFeedStatus = wfRes.status
+    this.workflowEvents = wfRes.events
+    this.lastWorkflowSyncAt = wfRes.lastSyncAt
+    this.workflowRejectedCount = wfRes.rejectedCount
+    this.workflowUnsupportedVersions = wfRes.unsupportedVersions
+    this.workflowDegradedReason = wfRes.reason
+
+    this.workflowReader.ensureWatch(
+      this.settings.enableWorkflowFeed,
+      this.workflowFeedPath,
+      () => {
+        if (this.disposed) return
+        if (this.watchDebounceTimer !== null) clearTimeout(this.watchDebounceTimer)
+        this.watchDebounceTimer = setTimeout(() => {
+          this.watchDebounceTimer = null
+          if (!this.disposed) void this.refresh('workflow-feed-changed')
+        }, 150)
+      }
+    )
+
+    // 4. Reconcile live agents per workspace
     await this.reconcileAllWorkspaceAgents(syncTime)
 
     const next = this.rebuildSnapshotFromState()
@@ -405,6 +473,12 @@ export class IssueMonitorWorkerController {
       degradedReason: this.degradedReason,
       lastHostSyncAt: this.lastHostSyncAt,
       lastCliSyncAt: this.lastCliSyncAt,
+      workflowFeedStatus: this.workflowFeedStatus,
+      lastWorkflowSyncAt: this.lastWorkflowSyncAt,
+      workflowEventCount: this.workflowEvents.length,
+      workflowRejectedCount: this.workflowRejectedCount,
+      workflowUnsupportedVersions: this.workflowUnsupportedVersions,
+      workflowDegradedReason: this.workflowDegradedReason,
       agentsByWorkspace,
       detachedAgents: this.tracker.getDetached(),
       previousSnapshot: this.snapshot,
@@ -420,12 +494,16 @@ export class IssueMonitorWorkerController {
   }
 
   private isDegraded(snapshot: MonitorSnapshot): boolean {
+    const wf = snapshot.sourceHealth.workflowFeed
     return (
       this.isUnavailable(snapshot) ||
       snapshot.sourceHealth.host === 'stale' ||
       snapshot.sourceHealth.host === 'partial' ||
       snapshot.sourceHealth.cli === 'stale' ||
       snapshot.sourceHealth.cli === 'partial' ||
+      wf === 'stale' ||
+      wf === 'partial' ||
+      wf === 'unavailable' ||
       snapshot.sourceHealth.hostTruncated ||
       snapshot.sourceHealth.cliTruncated
     )
@@ -445,9 +523,15 @@ export class IssueMonitorWorkerController {
           savedAt: snapshot.generatedAt,
           agents: this.tracker.getAll().slice(0, 200)
         }
+        const workflowCache: StoredWorkflowCache = {
+          version: 1,
+          savedAt: this.lastWorkflowSyncAt ?? snapshot.generatedAt,
+          events: this.workflowReader.getLastValidEvents().slice(0, 500)
+        }
         await Promise.all([
           this.orca.storage.set(STORAGE_KEY_SNAPSHOT, toJsonValue(snapshot)),
-          this.orca.storage.set(STORAGE_KEY_AGENTS, toJsonValue(agentCache))
+          this.orca.storage.set(STORAGE_KEY_AGENTS, toJsonValue(agentCache)),
+          this.orca.storage.set(STORAGE_KEY_WORKFLOW, toJsonValue(workflowCache))
         ])
       } catch {
         // Persistence errors must not break live updates

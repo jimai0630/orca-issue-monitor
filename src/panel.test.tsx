@@ -46,7 +46,8 @@ function buildSnapshot(overrides?: Partial<MonitorSnapshot>): MonitorSnapshot {
     settings: {
       language: 'auto',
       enableCliDiscovery: true,
-      showUnassignedByDefault: false
+      showUnassignedByDefault: false,
+      enableWorkflowFeed: false
     }
   })
 
