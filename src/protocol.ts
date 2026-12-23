@@ -86,6 +86,44 @@ export interface WorkflowRunSummary {
   eventCount: number
 }
 
+export type LocalPrReadinessState =
+  | 'ready'
+  | 'not-ready'
+  | 'invalidated'
+  | 'not-applicable'
+
+export type LocalPrReadinessReason =
+  | 'no-workflow-evidence'
+  | 'run-retired-or-superseded'
+  | 'missing-candidate'
+  | 'missing-explicit-ready'
+  | 'missing-independent-review'
+  | 'conditional-review-or-outcome'
+  | 'missing-finalization'
+  | 'unresolved-blockers'
+  | 'unresolved-handoff'
+  | 'pending-decision'
+  | 'newer-revision'
+  | 'changed-work-dirty'
+  | 'changed-work-candidate-mismatch'
+  | 'active-work-after-finalization'
+  | 'stale-evidence'
+  | 'failed-or-pending-checks'
+
+export interface LocalPrReadiness {
+  state: LocalPrReadinessState
+  candidateId: string | null
+  commitSha: string | null
+  revision: number | null
+  runId: string | null
+  reasons: LocalPrReadinessReason[]
+  blockers: string[]
+  unverifiedChecks: string[]
+  failedChecks: string[]
+  existingPrNumbers: number[]
+  remoteDeliveryNote: 'existing-pr-detected' | 'no-pr-detected'
+}
+
 export interface IssueWorkflowProgress {
   activeRunId: string
   activeRunLabel: string | null
@@ -204,6 +242,7 @@ export interface IssueGroup {
   url: string | null
   workflowStage: WorkflowStageKind
   workflow: IssueWorkflowProgress | null
+  localReadiness: LocalPrReadiness
   completed: boolean
   primaryActivity: ActivityState
   needsAttention: boolean

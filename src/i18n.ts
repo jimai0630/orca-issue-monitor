@@ -1,6 +1,8 @@
 import type {
   ActivityState,
   LanguageSetting,
+  LocalPrReadinessReason,
+  LocalPrReadinessState,
   NextActionKind,
   ResolvedLocale,
   SourceStatus,
@@ -31,6 +33,11 @@ export interface Messages {
   activeRunHeading: (label: string) => string
   supersededRunHeading: (label: string, replacedBy: string | null) => string
   supersededBadge: string
+  readinessLabel: string
+  readinessStates: Record<LocalPrReadinessState, string>
+  readinessReasons: Record<LocalPrReadinessReason, string>
+  unverifiedChecksLabel: (checks: readonly string[]) => string
+  existingPrDistinctNote: (prNumbers: readonly number[]) => string
   activityLabel: string
   activityNames: Record<ActivityState, string>
   nextActionLabel: string
@@ -127,6 +134,34 @@ const EN: Messages = {
   supersededRunHeading: (label, replacedBy) =>
     replacedBy ? `Superseded run: ${label} (replaced by ${replacedBy})` : `Superseded run: ${label}`,
   supersededBadge: 'Superseded',
+  readinessLabel: 'Local PR readiness',
+  readinessStates: {
+    ready: 'Ready locally',
+    'not-ready': 'Not ready',
+    invalidated: 'Invalidated',
+    'not-applicable': 'No workflow evidence'
+  },
+  readinessReasons: {
+    'no-workflow-evidence': 'No opt-in workflow evidence',
+    'run-retired-or-superseded': 'Run is retired or superseded',
+    'missing-candidate': 'No code candidate recorded for current revision',
+    'missing-explicit-ready': 'Missing explicit ready outcome',
+    'missing-independent-review': 'Passing independent review required for current candidate',
+    'conditional-review-or-outcome': 'Conditional review or outcome cannot grant readiness',
+    'missing-finalization': 'Finalization not passed for current candidate',
+    'unresolved-blockers': 'Unresolved blockers remain',
+    'unresolved-handoff': 'Unresolved or interrupted handoff',
+    'pending-decision': 'Pending decision must be resolved first',
+    'newer-revision': 'Approval from an older revision does not carry over',
+    'changed-work-dirty': 'Uncommitted worktree changes invalidated evidence',
+    'changed-work-candidate-mismatch': 'Code or branch changed after review/finalization',
+    'active-work-after-finalization': 'Live agent is still working after finalization',
+    'stale-evidence': 'Workflow evidence is stale',
+    'failed-or-pending-checks': 'Required checks are failed or still pending'
+  },
+  unverifiedChecksLabel: (checks) => `Unverified checks: ${checks.join(', ')}`,
+  existingPrDistinctNote: (prs) =>
+    `Existing PR ${prs.map((n) => `#${n}`).join(', ')} linked (remote delivery tracked separately)`,
   activityLabel: 'Activity',
   activityNames: {
     blocked: 'Blocked',
@@ -269,6 +304,34 @@ const ZH_CN: Messages = {
   supersededRunHeading: (label, replacedBy) =>
     replacedBy ? `已取代轮次：${label}（已被 ${replacedBy} 取代）` : `已取代轮次：${label}`,
   supersededBadge: '已取代',
+  readinessLabel: '本地 PR 就绪度',
+  readinessStates: {
+    ready: '本地已就绪',
+    'not-ready': '未就绪',
+    invalidated: '已失效',
+    'not-applicable': '无工作流证据'
+  },
+  readinessReasons: {
+    'no-workflow-evidence': '尚未接入可选工作流证据',
+    'run-retired-or-superseded': '当前运行轮次已退役或被取代',
+    'missing-candidate': '当前版本缺少代码候选标识',
+    'missing-explicit-ready': '缺少明确的就绪（ready）结论',
+    'missing-independent-review': '当前候选尚未通过独立评审',
+    'conditional-review-or-outcome': '有条件通过不能直接视为可提 PR',
+    'missing-finalization': '当前候选尚未通过收尾验证',
+    'unresolved-blockers': '仍存在未解决的阻塞项',
+    'unresolved-handoff': '存在未确认或中断的交接',
+    'pending-decision': '存在待确认决策',
+    'newer-revision': '旧版本审批不能沿用到新版本',
+    'changed-work-dirty': '工作树存在未提交改动，原证据已失效',
+    'changed-work-candidate-mismatch': '评审或收尾后代码/分支已变更',
+    'active-work-after-finalization': '收尾后仍有活跃 Agent 正在改动',
+    'stale-evidence': '工作流证据已过期',
+    'failed-or-pending-checks': '存在失败或进行中的检查项'
+  },
+  unverifiedChecksLabel: (checks) => `未验证检查：${checks.join('、')}`,
+  existingPrDistinctNote: (prs) =>
+    `已关联 PR ${prs.map((n) => `#${n}`).join('、')}（远端交付状态独立核算）`,
   activityLabel: '活动',
   activityNames: {
     blocked: '已阻塞',

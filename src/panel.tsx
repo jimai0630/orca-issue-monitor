@@ -31,6 +31,7 @@ import type {
   ActivityState,
   IssueGroup,
   LanguageSetting,
+  LocalPrReadinessState,
   MonitorSnapshot,
   NavigateRequest,
   NavigateResult,
@@ -212,6 +213,19 @@ function pauseTone(kind: Exclude<WorkflowPauseKind, 'none'>): Tone {
   }
 }
 
+function readinessTone(state: LocalPrReadinessState): Tone {
+  switch (state) {
+    case 'ready':
+      return 'success'
+    case 'invalidated':
+      return 'danger'
+    case 'not-ready':
+      return 'warning'
+    case 'not-applicable':
+      return 'neutral'
+  }
+}
+
 function renderIssueCard(issue: IssueGroup, m: Messages) {
   const displayTitle = issue.title ?? `${issue.repoFullName}#${issue.number}`
   const wf = issue.workflow
@@ -258,6 +272,11 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
           {wf && wf.reviewRounds > 0 ? (
             <Badge tone="neutral">{m.reviewRoundsBadge(wf.reviewRounds)}</Badge>
           ) : null}
+          {issue.localReadiness.state !== 'not-applicable' ? (
+            <Badge tone={readinessTone(issue.localReadiness.state)}>
+              {`${m.readinessLabel}: ${m.readinessStates[issue.localReadiness.state]}`}
+            </Badge>
+          ) : null}
           <Text size="xs" muted>
             {`${m.worktreeCount(issue.worktrees.length)} · ${m.agentCount(issue.agents.length)}`}
           </Text>
@@ -265,6 +284,31 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
             <Badge tone="accent">{m.concurrentWorkHint(issue.counts.working)}</Badge>
           ) : null}
         </Row>
+
+        {issue.localReadiness.state !== 'not-applicable' &&
+        (issue.localReadiness.reasons.length > 0 ||
+          issue.localReadiness.unverifiedChecks.length > 0 ||
+          issue.localReadiness.existingPrNumbers.length > 0) ? (
+          <Stack gap="none">
+            {issue.localReadiness.reasons.length > 0 ? (
+              <Text size="xs" muted>
+                {issue.localReadiness.reasons
+                  .map((r) => m.readinessReasons[r])
+                  .join(' · ')}
+              </Text>
+            ) : null}
+            {issue.localReadiness.unverifiedChecks.length > 0 ? (
+              <Text size="xs" tone="warning">
+                {m.unverifiedChecksLabel(issue.localReadiness.unverifiedChecks)}
+              </Text>
+            ) : null}
+            {issue.localReadiness.existingPrNumbers.length > 0 ? (
+              <Text size="xs" muted>
+                {m.existingPrDistinctNote(issue.localReadiness.existingPrNumbers)}
+              </Text>
+            ) : null}
+          </Stack>
+        ) : null}
 
         {wf?.lastMeaningfulUpdate ? (
           <Text size="xs" muted>

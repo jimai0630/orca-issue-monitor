@@ -14,6 +14,7 @@ import {
 import {
   WORKFLOW_FIXTURE_ANALYSIS,
   WORKFLOW_FIXTURE_DEVELOPMENT,
+  WORKFLOW_FIXTURE_FINALIZATION,
   WORKFLOW_FIXTURE_PLAN_DECISION,
   WORKFLOW_FIXTURE_REVIEW,
   WORKFLOW_FIXTURE_REVIEW_DECISION,
@@ -155,6 +156,39 @@ export default defineCheck({
         for (const [workspaceId, agents] of Object.entries(SYNTHETIC_AGENTS_BY_WORKSPACE)) {
           tracker.reconcileWorkspaceAgents(workspaceId, agents, SYNTHETIC_BASE_TIME, true)
         }
+        const betaReady = parseWorkflowEvent({
+          ...WORKFLOW_FIXTURE_FINALIZATION,
+          eventId: 'evt-beta42-ready',
+          issue: {
+            provider: 'github',
+            host: 'github.com',
+            owner: 'acme',
+            repo: 'beta',
+            number: 42,
+            title: 'Fix incremental sync cursor drift in beta service',
+            url: 'https://github.com/acme/beta/issues/42'
+          },
+          run: { id: 'run-beta42-1', label: 'Run 1' },
+          candidate: {
+            id: 'cand-beta-rev2',
+            commitSha: 'c0ffee1',
+            branch: 'fix/issue-42-sync',
+            worktreePath: '/synthetic/wt/beta-42',
+            worktreeDirty: false
+          },
+          outcome: {
+            status: 'ready',
+            independentReview: 'passed',
+            finalizationPassed: true,
+            blockers: [],
+            checks: [
+              { name: 'unit-tests', status: 'passed' },
+              { name: 'windows-smoke', status: 'unverified' }
+            ]
+          }
+        })
+        const events = parseSyntheticWorkflowEvents()
+        if (betaReady.ok) events.push(betaReady.event)
         return reconcileSnapshot({
           now: SYNTHETIC_BASE_TIME,
           hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
@@ -170,7 +204,7 @@ export default defineCheck({
           lastCliSyncAt: SYNTHETIC_BASE_TIME,
           workflowFeedStatus: 'ok',
           lastWorkflowSyncAt: SYNTHETIC_BASE_TIME,
-          workflowEvents: parseSyntheticWorkflowEvents(),
+          workflowEvents: events,
           workflowFeedStale: false,
           agentsByWorkspace: new Map(
             Object.keys(SYNTHETIC_AGENTS_BY_WORKSPACE).map((id) => [

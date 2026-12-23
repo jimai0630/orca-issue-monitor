@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "issue-monitor",
   "name": "Issue Monitor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Track GitHub issues across Orca worktrees and live AI agents, spot agents waiting for input, and jump back safely.",
   "license": "MIT",
   "repository": "https://github.com/jimai0630/orca-issue-monitor",

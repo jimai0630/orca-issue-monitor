@@ -12,6 +12,7 @@ import type {
 import { activityPriority, sortAgents, summarizeIssueActivity, type HostWorkspaceStatus } from './activity'
 import { extractWorktreeIssueLinks, type CliWorktreeRecord } from './identity'
 import type { WorkflowEventV1 } from './workflow-events'
+import { deriveLocalPrReadiness } from './pr-readiness'
 import { deriveIssueWorkflowProgress, pauseNeedsAttention } from './workflow-state'
 
 export interface HostWorkspaceRecord {
@@ -400,6 +401,16 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       allAgents,
       Boolean(input.workflowFeedStale)
     )
+    const activeRunEvents = workflow
+      ? issueWfEvents.filter((ev) => ev.run.id === workflow.activeRunId)
+      : []
+    const localReadiness = deriveLocalPrReadiness({
+      workflow,
+      activeRunEvents,
+      worktrees,
+      agents: allAgents,
+      feedStale: Boolean(input.workflowFeedStale)
+    })
 
     const workflowAttention = workflow ? pauseNeedsAttention(workflow.pause) : false
     const needsAttention = summary.needsAttention || workflowAttention
@@ -442,6 +453,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       url: bucket.url,
       workflowStage: workflow ? workflow.stage : 'local-preview',
       workflow,
+      localReadiness,
       completed: bucket.completed,
       primaryActivity: summary.primaryActivity,
       needsAttention,
