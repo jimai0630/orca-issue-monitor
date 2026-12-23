@@ -1,24 +1,11 @@
 import { afterEach, assert, describe, mockHost, mount, test, type TestPanel } from 'orca/testing'
-import { ActivityTracker } from './domain/activity'
-import { reconcileSnapshot } from './domain/grouping'
+import { SYNTHETIC_BASE_TIME } from './fixtures/discovery-fixtures'
 import {
-  SYNTHETIC_AGENTS_BY_WORKSPACE,
-  SYNTHETIC_BASE_TIME,
-  SYNTHETIC_CLI_WORKTREES,
-  SYNTHETIC_DETACHED_EVENT,
-  SYNTHETIC_HOST_WORKSPACES,
-  SYNTHETIC_PROJECTS
-} from './fixtures/discovery-fixtures'
-import {
-  WORKFLOW_FIXTURE_ANALYSIS,
-  WORKFLOW_FIXTURE_DEVELOPMENT,
-  WORKFLOW_FIXTURE_PLAN_DECISION,
-  WORKFLOW_FIXTURE_REVIEW,
-  WORKFLOW_FIXTURE_REVIEW_DECISION,
-  WORKFLOW_FIXTURE_REWORK,
-  WORKFLOW_FIXTURE_SUPERSEDED_RUN
-} from './fixtures/workflow-fixtures'
-import { parseWorkflowEvent, type WorkflowEventV1 } from './domain/workflow-events'
+  buildSnapshot,
+  runningPartialSnapshot,
+  workflowDeliverySnapshot,
+  workflowSnapshot
+} from './fixtures/panel-fixtures'
 import type { MonitorSnapshot, NavigateRequest, NavigateResult } from './protocol'
 import * as panelModule from './panel'
 
@@ -27,43 +14,6 @@ afterEach(async () => {
   await panel?.unmount()
   panel = undefined
 })
-
-function buildSnapshot(overrides?: Partial<MonitorSnapshot>): MonitorSnapshot {
-  const tracker = new ActivityTracker()
-  for (const [workspaceId, agents] of Object.entries(SYNTHETIC_AGENTS_BY_WORKSPACE)) {
-    tracker.reconcileWorkspaceAgents(workspaceId, agents, SYNTHETIC_BASE_TIME, true)
-  }
-  tracker.applyEvent(SYNTHETIC_DETACHED_EVENT)
-
-  const base = reconcileSnapshot({
-    now: SYNTHETIC_BASE_TIME,
-    hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
-    hostProjects: SYNTHETIC_PROJECTS,
-    hostTruncated: false,
-    hostStatus: 'ok',
-    cliWorktrees: SYNTHETIC_CLI_WORKTREES,
-    cliTruncated: false,
-    cliStatus: 'ok',
-    omittedHosts: [],
-    degradedReason: null,
-    lastHostSyncAt: SYNTHETIC_BASE_TIME,
-    lastCliSyncAt: SYNTHETIC_BASE_TIME,
-    agentsByWorkspace: new Map(
-      Object.keys(SYNTHETIC_AGENTS_BY_WORKSPACE).map((id) => [id, tracker.getForWorkspace(id)])
-    ),
-    detachedAgents: tracker.getDetached(),
-    previousSnapshot: null,
-    settings: {
-      language: 'auto',
-      enableCliDiscovery: true,
-      showUnassignedByDefault: false,
-      enableWorkflowFeed: false,
-      enableGitHubSync: false
-    }
-  })
-
-  return { ...base, ...overrides }
-}
 
 describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', () => {
   test('renders attention-first issues, separates stage from activity, searches, filters by project, and switches languages', async () => {
@@ -77,34 +27,147 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
 
     panel = await mount(panelModule, { host, locale: 'en-US', theme: 'dark' })
 
-    // Summary counts unique issues, attention, and source freshness with explicit text
-    assert.ok(panel.find({ text: '3 issues' }))
-    assert.ok(panel.find({ text: '2 need attention' }))
-    assert.ok(panel.find({ text: 'Sources: Live' }))
-    assert.ok(panel.find({ text: 'Stage: Local preview' }))
-    assert.ok(panel.find({ text: 'Activity: Waiting' }))
+    // Waiting wins over concurrent work. An idle, ended turn still counts as open.
+    assert.ok(panel.find({ testId: 'filter:all', text: /All\s*3/ }))
+    assert.ok(panel.find({ testId: 'filter:attention', text: /Attn\s*2/ }))
+    assert.ok(panel.find({ testId: 'filter:working', text: /Active\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:idle', text: /Idle\s*1/ }))
+    assert.ok(panel.find({ text: 'Live ▾' }))
     assert.ok(panel.find({ text: /2 other agents still working/ }))
-    assert.ok(panel.find({ text: /Inspect idle worktree \(turn ended — not complete\)/ }))
+    assert.equal(panel.find({ text: /Local preview|Inspect idle worktree/ }), null)
+    assert.ok(panel.find({ type: 'ListItem', text: /Claude API.*Waiting/ }))
+    assert.equal(panel.find({ type: 'ListItem', text: /Codex Sync/ }), null)
 
-    // Search by repository / number / title
+    await panel.press({ testId: 'filter:attention' })
+    assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
+    await panel.press({ testId: 'filter:working' })
+    assert.ok(panel.find({ type: 'EmptyState', label: 'No matching issues' }))
+    await panel.press({ text: 'Clear filters' })
+    assert.equal(panel.find({ testId: 'filter:all' })?.props.current, true)
+
+    // Same issue number in two projects must keep independent disclosure state.
+    await panel.press({ testId: 'repo:acme/alpha' })
+    assert.equal(panel.find({ text: /Stabilize reconnect queue/ }), null)
+    await panel.press({ type: 'ListItem', text: /#42.*Fix incremental sync/ })
+    assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*Idle/ }))
+    await panel.press({ testId: 'repo:acme/alpha' })
+    assert.ok(panel.find({ text: /Stabilize reconnect queue/ }))
+    await panel.press({ text: '▾ 1 worktree · 1 agent' })
+    assert.equal(panel.find({ type: 'ListItem', text: /Codex Sync/ }), null)
+
     await panel.type({ label: 'Search issues' }, '#43')
-    assert.ok(panel.find({ text: 'acme/alpha#43' }))
-    assert.equal(panel.find({ text: 'acme/beta#42' }), null)
-
-    // Clear search and filter by project
+    assert.ok(panel.find({ testId: 'filter:all', text: /All\s*3/ }))
+    assert.ok(panel.find({ type: 'ListItem', text: /#43.*Audit retry/ }))
+    assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
     await panel.type({ label: 'Search issues' }, '', { replace: true })
     await panel.select({ label: 'Project' }, 'acme/beta')
-    assert.ok(panel.find({ text: 'acme/beta#42' }))
-    assert.equal(panel.find({ text: 'acme/alpha#42' }), null)
+    assert.ok(panel.find({ testId: 'repo:acme/beta' }))
+    assert.equal(panel.find({ testId: 'repo:acme/alpha' }), null)
+    assert.ok(panel.find({ testId: 'filter:all', text: /All\s*1/ }))
 
-    // Switch to Simplified Chinese via panel toggle
     await panel.press({ text: '中文' })
     assert.ok(panel.find({ text: 'Issue 监控' }))
-    assert.ok(panel.find({ text: '3 个 Issue' }))
-    assert.ok(panel.find({ text: '阶段: 本地预览' }))
+    assert.ok(panel.find({ testId: 'filter:idle', text: /空闲\s*1/ }))
+    await panel.press({ testId: 'filter:idle' })
+    await panel.press({ text: '▸ 1 工作树 · 1 Agent' })
+    assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*空闲/ }))
+    assert.equal(panel.find({ text: /本地预览|复核空闲工作树/ }), null)
+    await panel.press({ text: 'EN' })
+    assert.equal(panel.find({ testId: 'filter:idle' })?.props.current, true)
+    assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*Idle/ }))
 
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('shows all source problems on request and keeps card choices across updates', async () => {
+    const snap = runningPartialSnapshot()
+    panel = await mount(panelModule, {
+      host: mockHost({ requests: { 'issues.snapshot': () => snap } }),
+      theme: 'light',
+      locale: 'en-US'
+    })
+    assert.equal(panel.find({ type: 'Callout' }), null)
+    await panel.press({ text: 'Partial ▾' })
+    assert.ok(panel.find({ type: 'Callout', text: /Partial snapshot/ }))
+    assert.ok(panel.find({ type: 'Callout', text: /GitHub is unreachable/ }))
+    await panel.press({ text: 'Partial ▴' })
+    assert.equal(panel.find({ type: 'Callout' }), null)
+
+    assert.ok(panel.find({ testId: 'filter:working', text: /Active\s*1/ }))
+    await panel.press({ testId: 'filter:working' })
+    assert.equal(panel.find({ testId: 'repo:acme/alpha' }), null)
+    const beta = snap.issues.find((issue) => issue.repoFullName === 'acme/beta')!
+    assert.ok(panel.findAll({ type: 'Box' }).some((box) =>
+      box.props.width === 3 && box.props.background === 'accent'
+    ))
+    assert.ok(panel.find({ text: '🔵 1 active' }))
+    assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*Working/ }))
+    await panel.press({ testId: `title:${beta.canonicalKey}` })
+    await panel.post('issues.updated', snap)
+    assert.equal(panel.find({ type: 'ListItem', text: /Codex Sync/ }), null)
+    await panel.press({ text: '▸ 1 worktree · 1 agent' })
+    assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync/ }))
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+  })
+
+  test('keeps local PR readiness separate from pending remote CI on a collapsed card', async () => {
+    panel = await mount(panelModule, {
+      host: mockHost({ requests: { 'issues.snapshot': workflowDeliverySnapshot } }),
+      theme: 'dark',
+      locale: 'en-US'
+    })
+    await panel.press({ testId: 'filter:idle' })
+    assert.equal(panel.find({ type: 'ListItem', text: /Codex Sync/ }), null)
+    assert.equal(panel.find({ testId: 'github:github.com:acme/beta#42' })?.props.border, 'success')
+    assert.ok(panel.find({ type: 'Badge', text: 'Ready locally' }))
+    assert.ok(panel.find({ type: 'Badge', text: 'PR #107 · CI pending' }))
+    assert.ok(panel.find({ text: /Unverified checks: windows-smoke/ }))
+    const segments = panel.findAll({ type: 'Box' }).filter((box) => box.props.height === 4)
+    assert.equal(segments.length, 5)
+    assert.ok(segments.every((box) => box.props.background === 'success'))
+    await panel.press({ type: 'ListItem', text: /Fix incremental sync/ })
+    assert.ok(panel.find({ text: 'Delivery: Waiting for CI' }))
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+  })
+
+  test('sends exact agent identity and never dispatches a reused anonymous terminal handle', async () => {
+    const snap = buildSnapshot()
+    const idle = snap.issues.find((issue) => issue.repoFullName === 'acme/beta')!
+    const agent = idle.agents[0]
+    const navCalls: NavigateRequest[] = []
+    panel = await mount(panelModule, {
+      host: mockHost({
+        requests: {
+          'issues.snapshot': () => snap,
+          'issues.navigate': (req: NavigateRequest): NavigateResult => {
+            navCalls.push(req)
+            return {
+              status: 'stale', reason: 'terminal-missing', message: 'No terminal',
+              fallbackWorkspaceId: agent.workspaceId, fallbackWorkspaceName: null
+            }
+          }
+        }
+      }),
+      locale: 'en-US'
+    })
+    await panel.press({ testId: `title:${idle.canonicalKey}` })
+    await panel.press({ testId: agent.sessionKey })
+    assert.deepEqual(navCalls, [{
+      workspaceId: agent.workspaceId, sessionId: agent.sessionId, terminalId: agent.terminalId
+    }])
+    assert.ok(panel.find({ type: 'Callout', text: /terminal pane is no longer open/ }))
+
+    const reused = { ...agent, sessionId: null, paneReused: true, stale: true }
+    await panel.post('issues.updated', { ...snap, issues: [{ ...idle, agents: [reused] }] })
+    await panel.press({ testId: agent.sessionKey, text: /Pane reused.*Stale/ })
+    assert.equal(navCalls.length, 1)
+    assert.ok(panel.find({ type: 'Callout', text: /pane was reused/ }))
+    assert.ok(panel.find({ role: 'button', text: 'Open workspace' }))
+    assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.refusals, [])
   })
 
@@ -166,12 +229,21 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       locale: 'en-US'
     })
 
+    assert.equal(panel.find({ type: 'Callout' }), null)
+    await panel.press({ text: 'Unavailable ▾' })
     assert.ok(panel.find({ type: 'Callout', text: /Local Orca CLI unavailable/ }))
+    await panel.press({ text: 'Unavailable ▴' })
+    assert.equal(panel.find({ type: 'Callout' }), null)
     assert.ok(panel.find({ text: /Extremely long synthetic issue title/ }))
     // Completed section header exists and stays collapsed by default
     const completedCollapsible = panel.find({ type: 'Collapsible', label: 'Completed (1)' })
     assert.ok(completedCollapsible)
-    assert.equal(panel.find({ text: 'Archived synthetic issue kept collapsed by default' }), null)
+    assert.equal(panel.find({ type: 'ListItem', text: /Archived synthetic/ }), null)
+    await panel.toggle({ label: 'Completed (1)' })
+    assert.ok(panel.find({ testId: 'repo:completed:acme/beta' }))
+    assert.ok(panel.find({ type: 'ListItem', text: /Archived synthetic/ }))
+    await panel.toggle({ label: 'Unassigned workspaces (2)' })
+    assert.ok(panel.find({ text: 'alpha-scratch' }))
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
@@ -241,9 +313,8 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     panel = await mount(panelModule, { host, locale: 'en-US', theme: 'dark' })
 
     // Press Jump on first issue -> opens destination chooser
-    const jumpButtons = panel.findAll({ role: 'button', text: 'Jump' })
-    assert.ok(jumpButtons.length > 0)
-    await panel.press(jumpButtons[0])
+    await panel.press({ type: 'IconButton', label: 'Jump acme/alpha#42' })
+    assert.deepEqual(navCalls[0], { issueKey: snap.issues[0].canonicalKey })
     assert.ok(panel.find({ label: 'Choose a live destination' }))
 
     // Pick destination -> worker reports pane-reused -> offers Open workspace fallback
@@ -263,83 +334,32 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
   })
 
   test('renders workflow stages, revision 2 pending decision, interrupted handoff, superseded history, and never offers panel approvals (Issue #8)', async () => {
-    const tracker = new ActivityTracker()
-    for (const [workspaceId, agents] of Object.entries(SYNTHETIC_AGENTS_BY_WORKSPACE)) {
-      tracker.reconcileWorkspaceAgents(workspaceId, agents, SYNTHETIC_BASE_TIME, true)
-    }
-
-    const rawEvents = [
-      WORKFLOW_FIXTURE_SUPERSEDED_RUN,
-      WORKFLOW_FIXTURE_ANALYSIS,
-      WORKFLOW_FIXTURE_PLAN_DECISION,
-      WORKFLOW_FIXTURE_DEVELOPMENT,
-      WORKFLOW_FIXTURE_REVIEW_DECISION,
-      WORKFLOW_FIXTURE_REVIEW,
-      WORKFLOW_FIXTURE_REWORK,
-      {
-        schemaVersion: 1,
-        eventId: 'evt-beta42-handoff',
-        issue: {
-          provider: 'github',
-          host: 'github.com',
-          owner: 'acme',
-          repo: 'beta',
-          number: 42,
-          title: 'Fix incremental sync cursor drift in beta service'
-        },
-        run: { id: 'run-beta42-1' },
-        sequence: 1,
-        stage: 'review',
-        revision: 1,
-        actor: {
-          kind: 'workflow',
-          name: 'Beta Coordinator',
-          workspaceId: 'repo-beta::/synthetic/wt/beta-42',
-          terminalId: 'term-beta-42-old',
-          sessionId: 'sess-beta-42'
-        },
-        observedAt: SYNTHETIC_BASE_TIME - 1_000,
-        summary: 'Handoff to reviewer interrupted after reconnect.',
-        action: { kind: 'handoff', label: 'Verify handoff', handoffState: 'interrupted' },
-        outcome: { status: 'handoff-interrupted' }
-      }
-    ]
-    const parsedEvents: WorkflowEventV1[] = []
-    for (const item of rawEvents) {
-      const r = parseWorkflowEvent(item)
-      assert.equal(r.ok, true)
-      if (r.ok) parsedEvents.push(r.event)
-    }
-
-    const wfSnap = reconcileSnapshot({
-      now: SYNTHETIC_BASE_TIME,
-      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
-      hostProjects: SYNTHETIC_PROJECTS,
-      hostTruncated: false,
-      hostStatus: 'ok',
-      cliWorktrees: SYNTHETIC_CLI_WORKTREES,
-      cliTruncated: false,
-      cliStatus: 'ok',
-      omittedHosts: [],
-      degradedReason: null,
-      lastHostSyncAt: SYNTHETIC_BASE_TIME,
-      lastCliSyncAt: SYNTHETIC_BASE_TIME,
-      workflowFeedStatus: 'ok',
-      lastWorkflowSyncAt: SYNTHETIC_BASE_TIME,
-      workflowEvents: parsedEvents,
-      workflowFeedStale: false,
-      agentsByWorkspace: new Map(
-        Object.keys(SYNTHETIC_AGENTS_BY_WORKSPACE).map((id) => [id, tracker.getForWorkspace(id)])
-      ),
-      detachedAgents: [],
-      previousSnapshot: null,
-      settings: {
-        language: 'en',
-        enableCliDiscovery: true,
-        showUnassignedByDefault: false,
-        enableWorkflowFeed: true,
-        enableGitHubSync: false
-      }
+    const wfSnap = workflowSnapshot({
+      schemaVersion: 1,
+      eventId: 'evt-beta42-handoff',
+      issue: {
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'beta',
+        number: 42,
+        title: 'Fix incremental sync cursor drift in beta service'
+      },
+      run: { id: 'run-beta42-1' },
+      sequence: 1,
+      stage: 'review',
+      revision: 1,
+      actor: {
+        kind: 'workflow',
+        name: 'Beta Coordinator',
+        workspaceId: 'repo-beta::/synthetic/wt/beta-42',
+        terminalId: 'term-beta-42-old',
+        sessionId: 'sess-beta-42'
+      },
+      observedAt: SYNTHETIC_BASE_TIME - 1_000,
+      summary: 'Handoff to reviewer interrupted after reconnect.',
+      action: { kind: 'handoff', label: 'Verify handoff', handoffState: 'interrupted' },
+      outcome: { status: 'handoff-interrupted' }
     })
 
     const navRequests: NavigateRequest[] = []
@@ -364,9 +384,12 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     panel = await mount(panelModule, { host, locale: 'en-US', theme: 'dark' })
 
     // Stage, revision, review rounds, and distinct pauses rendered
-    assert.ok(panel.find({ text: 'Stage: Rework' }))
-    assert.ok(panel.find({ text: 'Rev 2' }))
-    assert.ok(panel.find({ text: '2 review rounds' }))
+    assert.ok(panel.find({ text: 'Rework · Rev 2 · 2 review rounds' }))
+    const segments = panel.findAll({ type: 'Box' }).filter((box) => box.props.height === 4)
+    assert.equal(segments.length, 10)
+    assert.deepEqual(segments.slice(0, 5).map((box) => box.props.background), [
+      'accent', 'accent', 'accent', 'warning', 'muted'
+    ])
     assert.ok(panel.find({ type: 'Callout', text: /Requested decision · Approve revision 2/ }))
     assert.ok(panel.find({ type: 'Callout', text: /Uncertain handoff · Verify handoff/ }))
     assert.ok(panel.find({ text: /panel is read-only/i }))
@@ -384,13 +407,20 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       label: 'Stage history (6 active · 1 superseded)'
     })
     assert.ok(historyCollapsible)
+    assert.equal(panel.find({ type: 'Text', text: /Earlier run completed/ }), null)
+    await panel.toggle({ label: 'Stage history (6 active · 1 superseded)' })
+    assert.ok(panel.find({ text: 'Current run: Run 2' }))
+    assert.ok(panel.find({ type: 'Text', text: /Earlier run completed/ }))
+    await panel.toggle({ label: 'Stage history (6 active · 1 superseded)' })
+    assert.equal(panel.find({ type: 'Text', text: /Earlier run completed/ }), null)
 
     // Jump to original conversation passes session/workspace/terminal hints for live re-resolution
     const jumpConvButtons = panel.findAll({ role: 'button', text: 'Jump to original conversation' })
     assert.ok(jumpConvButtons.length >= 2)
     await panel.press(jumpConvButtons[0])
     assert.equal(navRequests.length, 1)
-    assert.ok(navRequests[0].sessionId)
+    assert.equal(navRequests[0].sessionId, 'sess-alpha-42-api')
+    assert.equal(navRequests[0].workspaceId, 'repo-alpha::/synthetic/wt/alpha-42-api')
 
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
@@ -455,10 +485,14 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       locale: 'en-US'
     })
 
+    assert.equal(panel.find({ type: 'Callout', text: /GitHub status sync degraded/ }), null)
+    await panel.press({ text: 'Stale ▾' })
     assert.ok(panel.find({ type: 'Callout', text: /GitHub status sync degraded/ }))
     assert.ok(panel.find({ text: /GitHub is unreachable/i }))
     assert.ok(panel.find({ text: 'Delivery: PR merged · blocker remains' }))
-    assert.ok(panel.find({ text: /PR #105 \(Merged · CI passing\)/ }))
+    assert.ok(panel.find({ type: 'Badge', text: 'PR #105 · Merged · CI passing' }))
+    assert.ok(panel.find({ type: 'Badge', text: 'Stale' }))
+    assert.equal(panel.find({ text: 'Ready locally' }), null)
     assert.ok(panel.find({ text: /local workflow blocker still requires attention/i }))
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
