@@ -9,6 +9,16 @@ import {
   SYNTHETIC_HOST_WORKSPACES,
   SYNTHETIC_PROJECTS
 } from './fixtures/discovery-fixtures'
+import {
+  WORKFLOW_FIXTURE_ANALYSIS,
+  WORKFLOW_FIXTURE_DEVELOPMENT,
+  WORKFLOW_FIXTURE_PLAN_DECISION,
+  WORKFLOW_FIXTURE_REVIEW,
+  WORKFLOW_FIXTURE_REVIEW_DECISION,
+  WORKFLOW_FIXTURE_REWORK,
+  WORKFLOW_FIXTURE_SUPERSEDED_RUN
+} from './fixtures/workflow-fixtures'
+import { parseWorkflowEvent, type WorkflowEventV1 } from './domain/workflow-events'
 import type { MonitorSnapshot, NavigateRequest, NavigateResult } from './protocol'
 import * as panelModule from './panel'
 
@@ -245,6 +255,140 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(panel.find({ type: 'Callout', text: /Could not focus target directly/ }), null)
     assert.equal(navCalls.length, 3)
     assert.equal(navCalls[2].preferWorkspaceOnly, true)
+
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    assert.deepEqual(panel.refusals, [])
+  })
+
+  test('renders workflow stages, revision 2 pending decision, interrupted handoff, superseded history, and never offers panel approvals (Issue #8)', async () => {
+    const tracker = new ActivityTracker()
+    for (const [workspaceId, agents] of Object.entries(SYNTHETIC_AGENTS_BY_WORKSPACE)) {
+      tracker.reconcileWorkspaceAgents(workspaceId, agents, SYNTHETIC_BASE_TIME, true)
+    }
+
+    const rawEvents = [
+      WORKFLOW_FIXTURE_SUPERSEDED_RUN,
+      WORKFLOW_FIXTURE_ANALYSIS,
+      WORKFLOW_FIXTURE_PLAN_DECISION,
+      WORKFLOW_FIXTURE_DEVELOPMENT,
+      WORKFLOW_FIXTURE_REVIEW_DECISION,
+      WORKFLOW_FIXTURE_REVIEW,
+      WORKFLOW_FIXTURE_REWORK,
+      {
+        schemaVersion: 1,
+        eventId: 'evt-beta42-handoff',
+        issue: {
+          provider: 'github',
+          host: 'github.com',
+          owner: 'acme',
+          repo: 'beta',
+          number: 42,
+          title: 'Fix incremental sync cursor drift in beta service'
+        },
+        run: { id: 'run-beta42-1' },
+        sequence: 1,
+        stage: 'review',
+        revision: 1,
+        actor: {
+          kind: 'workflow',
+          name: 'Beta Coordinator',
+          workspaceId: 'repo-beta::/synthetic/wt/beta-42',
+          terminalId: 'term-beta-42-old',
+          sessionId: 'sess-beta-42'
+        },
+        observedAt: SYNTHETIC_BASE_TIME - 1_000,
+        summary: 'Handoff to reviewer interrupted after reconnect.',
+        action: { kind: 'handoff', label: 'Verify handoff', handoffState: 'interrupted' },
+        outcome: { status: 'handoff-interrupted' }
+      }
+    ]
+    const parsedEvents: WorkflowEventV1[] = []
+    for (const item of rawEvents) {
+      const r = parseWorkflowEvent(item)
+      assert.equal(r.ok, true)
+      if (r.ok) parsedEvents.push(r.event)
+    }
+
+    const wfSnap = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME,
+      hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES,
+      cliTruncated: false,
+      cliStatus: 'ok',
+      omittedHosts: [],
+      degradedReason: null,
+      lastHostSyncAt: SYNTHETIC_BASE_TIME,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME,
+      workflowFeedStatus: 'ok',
+      lastWorkflowSyncAt: SYNTHETIC_BASE_TIME,
+      workflowEvents: parsedEvents,
+      workflowFeedStale: false,
+      agentsByWorkspace: new Map(
+        Object.keys(SYNTHETIC_AGENTS_BY_WORKSPACE).map((id) => [id, tracker.getForWorkspace(id)])
+      ),
+      detachedAgents: [],
+      previousSnapshot: null,
+      settings: {
+        language: 'en',
+        enableCliDiscovery: true,
+        showUnassignedByDefault: false,
+        enableWorkflowFeed: true
+      }
+    })
+
+    const navRequests: NavigateRequest[] = []
+    const host = mockHost({
+      requests: {
+        'issues.snapshot': () => wfSnap,
+        'issues.refresh': () => wfSnap,
+        'issues.navigate': (input: unknown): NavigateResult => {
+          const req = input as NavigateRequest
+          navRequests.push(req)
+          return {
+            status: 'focused',
+            kind: 'terminal',
+            workspaceId: req.workspaceId ?? 'repo-alpha::/synthetic/wt/alpha-42-api',
+            terminalId: 'term-reconnected-live',
+            sessionId: req.sessionId ?? null
+          }
+        }
+      }
+    })
+
+    panel = await mount(panelModule, { host, locale: 'en-US', theme: 'dark' })
+
+    // Stage, revision, review rounds, and distinct pauses rendered
+    assert.ok(panel.find({ text: 'Stage: Rework' }))
+    assert.ok(panel.find({ text: 'Rev 2' }))
+    assert.ok(panel.find({ text: '2 review rounds' }))
+    assert.ok(panel.find({ type: 'Callout', text: /Requested decision · Approve revision 2/ }))
+    assert.ok(panel.find({ type: 'Callout', text: /Uncertain handoff · Verify handoff/ }))
+    assert.ok(panel.find({ text: /panel is read-only/i }))
+
+    // Never renders an Approve or Reject button in the panel
+    const allButtons = panel.findAll({ role: 'button' })
+    for (const btn of allButtons) {
+      const label = JSON.stringify(btn)
+      assert.equal(/"Approve"|"Reject"|"Confirm approval"/i.test(label), false)
+    }
+
+    // Stage history collapsible includes both active and superseded events
+    const historyCollapsible = panel.find({
+      type: 'Collapsible',
+      label: 'Stage history (6 active · 1 superseded)'
+    })
+    assert.ok(historyCollapsible)
+
+    // Jump to original conversation passes session/workspace/terminal hints for live re-resolution
+    const jumpConvButtons = panel.findAll({ role: 'button', text: 'Jump to original conversation' })
+    assert.ok(jumpConvButtons.length >= 2)
+    await panel.press(jumpConvButtons[0])
+    assert.equal(navRequests.length, 1)
+    assert.ok(navRequests[0].sessionId)
 
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])

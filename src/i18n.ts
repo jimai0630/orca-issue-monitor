@@ -3,7 +3,9 @@ import type {
   LanguageSetting,
   NextActionKind,
   ResolvedLocale,
-  SourceStatus
+  SourceStatus,
+  WorkflowPauseKind,
+  WorkflowStageKind
 } from './protocol'
 
 export interface Messages {
@@ -19,7 +21,16 @@ export interface Messages {
   summaryAttention: (count: number) => string
   summaryWorking: (count: number) => string
   stageLabel: string
-  stageLocalPreview: string
+  stageNames: Record<WorkflowStageKind, string>
+  revisionBadge: (rev: number) => string
+  reviewRoundsBadge: (rounds: number) => string
+  pauseKindNames: Record<Exclude<WorkflowPauseKind, 'none'>, string>
+  jumpConversationAction: string
+  noPanelApprovalHint: string
+  stageHistoryTitle: (activeCount: number, supersededCount: number) => string
+  activeRunHeading: (label: string) => string
+  supersededRunHeading: (label: string, replacedBy: string | null) => string
+  supersededBadge: string
   activityLabel: string
   activityNames: Record<ActivityState, string>
   nextActionLabel: string
@@ -88,7 +99,34 @@ const EN: Messages = {
   summaryAttention: (n) => `${n} need attention`,
   summaryWorking: (n) => `${n} working`,
   stageLabel: 'Stage',
-  stageLocalPreview: 'Local preview',
+  stageNames: {
+    'local-preview': 'Local preview',
+    analysis: 'Analysis',
+    'plan-decision': 'Plan decision',
+    development: 'Development',
+    'review-decision': 'Review decision',
+    review: 'Review',
+    rework: 'Rework',
+    finalization: 'Finalization'
+  },
+  revisionBadge: (rev) => `Rev ${rev}`,
+  reviewRoundsBadge: (rounds) => `${rounds} review ${rounds === 1 ? 'round' : 'rounds'}`,
+  pauseKindNames: {
+    decision: 'Requested decision',
+    'agent-prompt': 'Agent prompt',
+    'workflow-blockage': 'Workflow blockage',
+    'uncertain-handoff': 'Uncertain handoff'
+  },
+  jumpConversationAction: 'Jump to original conversation',
+  noPanelApprovalHint: 'Respond in the original conversation (panel is read-only).',
+  stageHistoryTitle: (activeCount, supersededCount) =>
+    supersededCount > 0
+      ? `Stage history (${activeCount} active · ${supersededCount} superseded)`
+      : `Stage history (${activeCount})`,
+  activeRunHeading: (label) => `Current run: ${label}`,
+  supersededRunHeading: (label, replacedBy) =>
+    replacedBy ? `Superseded run: ${label} (replaced by ${replacedBy})` : `Superseded run: ${label}`,
+  supersededBadge: 'Superseded',
   activityLabel: 'Activity',
   activityNames: {
     blocked: 'Blocked',
@@ -99,6 +137,9 @@ const EN: Messages = {
   },
   nextActionLabel: 'Next',
   nextActions: {
+    'jump-decision': 'Respond to requested decision in original conversation',
+    'jump-handoff': 'Inspect uncertain or interrupted handoff in original conversation',
+    'jump-blockage': 'Resolve workflow blockage in original conversation',
     'jump-blocked': 'Jump to blocked agent',
     'jump-waiting': 'Jump to waiting agent',
     'monitor-working': 'Inspect active agent',
@@ -200,7 +241,34 @@ const ZH_CN: Messages = {
   summaryAttention: (n) => `${n} 待处理`,
   summaryWorking: (n) => `${n} 运行中`,
   stageLabel: '阶段',
-  stageLocalPreview: '本地预览',
+  stageNames: {
+    'local-preview': '本地预览',
+    analysis: '需求分析',
+    'plan-decision': '方案决策',
+    development: '功能开发',
+    'review-decision': '评审决策',
+    review: '独立评审',
+    rework: '返工修复',
+    finalization: '收尾验证'
+  },
+  revisionBadge: (rev) => `第 ${rev} 版`,
+  reviewRoundsBadge: (rounds) => `${rounds} 轮评审`,
+  pauseKindNames: {
+    decision: '待确认决策',
+    'agent-prompt': 'Agent 等待回复',
+    'workflow-blockage': '流程阻塞',
+    'uncertain-handoff': '交接状态不明'
+  },
+  jumpConversationAction: '前往原对话',
+  noPanelApprovalHint: '请回到原对话确认或处理（本面板只读，不直接审批）。',
+  stageHistoryTitle: (activeCount, supersededCount) =>
+    supersededCount > 0
+      ? `阶段历史 (${activeCount} 当前 · ${supersededCount} 已取代)`
+      : `阶段历史 (${activeCount})`,
+  activeRunHeading: (label) => `当前轮次：${label}`,
+  supersededRunHeading: (label, replacedBy) =>
+    replacedBy ? `已取代轮次：${label}（已被 ${replacedBy} 取代）` : `已取代轮次：${label}`,
+  supersededBadge: '已取代',
   activityLabel: '活动',
   activityNames: {
     blocked: '已阻塞',
@@ -211,6 +279,9 @@ const ZH_CN: Messages = {
   },
   nextActionLabel: '下一步',
   nextActions: {
+    'jump-decision': '前往原对话回应待确认决策',
+    'jump-handoff': '前往原对话核查中断或不确定的交接',
+    'jump-blockage': '前往原对话处理流程阻塞',
     'jump-blocked': '前往阻塞的 Agent',
     'jump-waiting': '前往等待输入的 Agent',
     'monitor-working': '查看运行中的 Agent',

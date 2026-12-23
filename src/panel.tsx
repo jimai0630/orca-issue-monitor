@@ -35,7 +35,8 @@ import type {
   NavigateRequest,
   NavigateResult,
   NavigationDestination,
-  SourceStatus
+  SourceStatus,
+  WorkflowPauseKind
 } from './protocol'
 
 type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
@@ -200,8 +201,35 @@ function renderDegradedCallout(snap: MonitorSnapshot, m: Messages) {
   return null
 }
 
+function pauseTone(kind: Exclude<WorkflowPauseKind, 'none'>): Tone {
+  switch (kind) {
+    case 'workflow-blockage':
+      return 'danger'
+    case 'decision':
+    case 'uncertain-handoff':
+    case 'agent-prompt':
+      return 'warning'
+  }
+}
+
 function renderIssueCard(issue: IssueGroup, m: Messages) {
   const displayTitle = issue.title ?? `${issue.repoFullName}#${issue.number}`
+  const wf = issue.workflow
+  const pause = wf?.pause ?? null
+
+  const jumpToPauseConversation = () => {
+    const target = pause?.conversationTarget
+    if (target && (target.workspaceId || target.sessionId || target.terminalId)) {
+      void runNavigate({
+        issueKey: issue.canonicalKey,
+        workspaceId: target.workspaceId,
+        terminalId: target.terminalId,
+        sessionId: target.sessionId
+      })
+      return
+    }
+    void runNavigate({ issueKey: issue.canonicalKey })
+  }
 
   return (
     <Card key={issue.canonicalKey}>
@@ -223,9 +251,13 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
         </Text>
 
         <Row gap="xs" align="center" wrap>
-          <Badge tone="neutral">
-            {`${m.stageLabel}: ${m.stageLocalPreview}`}
+          <Badge tone={wf ? 'accent' : 'neutral'}>
+            {`${m.stageLabel}: ${m.stageNames[issue.workflowStage]}`}
           </Badge>
+          {wf ? <Badge tone="neutral">{m.revisionBadge(wf.revision)}</Badge> : null}
+          {wf && wf.reviewRounds > 0 ? (
+            <Badge tone="neutral">{m.reviewRoundsBadge(wf.reviewRounds)}</Badge>
+          ) : null}
           <Text size="xs" muted>
             {`${m.worktreeCount(issue.worktrees.length)} · ${m.agentCount(issue.agents.length)}`}
           </Text>
@@ -233,6 +265,43 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
             <Badge tone="accent">{m.concurrentWorkHint(issue.counts.working)}</Badge>
           ) : null}
         </Row>
+
+        {wf?.lastMeaningfulUpdate ? (
+          <Text size="xs" muted>
+            {wf.lastMeaningfulUpdate}
+          </Text>
+        ) : null}
+
+        {pause ? (
+          <Callout
+            tone={pauseTone(pause.kind)}
+            icon={pause.kind === 'workflow-blockage' ? 'error' : 'warning'}
+            title={`${m.pauseKindNames[pause.kind]}${pause.label ? ` · ${pause.label}` : ''}`}
+          >
+            <Stack gap="xs">
+              {pause.detail ? <Text size="xs">{pause.detail}</Text> : null}
+              {pause.blockers.map((blocker, idx) => (
+                <Text key={`${issue.canonicalKey}:blocker:${idx}`} size="xs">
+                  {`• ${blocker}`}
+                </Text>
+              ))}
+              <Text size="xs" muted>
+                {m.noPanelApprovalHint}
+              </Text>
+              <Row gap="xs" wrap>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  tone={pauseTone(pause.kind)}
+                  icon="next"
+                  onPress={jumpToPauseConversation}
+                >
+                  {m.jumpConversationAction}
+                </Button>
+              </Row>
+            </Stack>
+          </Callout>
+        ) : null}
 
         <Text size="xs">
           {`${m.nextActionLabel}: ${m.nextActions[issue.nextAction]}`}
@@ -252,6 +321,53 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
             {m.jumpAction}
           </Button>
         </Row>
+
+        {wf && (wf.activeEvents.length > 0 || wf.supersededEvents.length > 0) ? (
+          <Collapsible
+            title={m.stageHistoryTitle(wf.activeEvents.length, wf.supersededEvents.length)}
+            defaultOpen={false}
+          >
+            <Stack gap="xs">
+              <Text size="xs" weight="medium">
+                {m.activeRunHeading(wf.activeRunLabel ?? wf.activeRunId)}
+              </Text>
+              {wf.activeEvents.map((ev) => (
+                <Row key={ev.eventId} justify="between" align="center" gap="xs" wrap>
+                  <Text size="xs">
+                    {`${m.stageNames[ev.stage]} · ${m.revisionBadge(ev.revision)}${ev.summary ? ` — ${ev.summary}` : ''}`}
+                  </Text>
+                  <Text size="xs" muted>
+                    <RelativeTime at={ev.observedAt} format="short" />
+                  </Text>
+                </Row>
+              ))}
+
+              {wf.supersededRuns.length > 0 ? (
+                <Stack gap="xs">
+                  <Separator />
+                  {wf.supersededRuns.map((run) => (
+                    <Row key={run.runId} justify="between" align="center" gap="xs" wrap>
+                      <Text size="xs" muted>
+                        {m.supersededRunHeading(run.label ?? run.runId, run.supersededByRunId)}
+                      </Text>
+                      <Badge tone="neutral">{m.supersededBadge}</Badge>
+                    </Row>
+                  ))}
+                  {wf.supersededEvents.map((ev) => (
+                    <Row key={ev.eventId} justify="between" align="center" gap="xs" wrap>
+                      <Text size="xs" muted>
+                        {`[${m.supersededBadge}] ${m.stageNames[ev.stage]} · ${m.revisionBadge(ev.revision)}${ev.summary ? ` — ${ev.summary}` : ''}`}
+                      </Text>
+                      <Text size="xs" muted>
+                        <RelativeTime at={ev.observedAt} format="short" />
+                      </Text>
+                    </Row>
+                  ))}
+                </Stack>
+              ) : null}
+            </Stack>
+          </Collapsible>
+        ) : null}
 
         {issue.agents.length > 0 ? (
           <List label={`${issue.repoFullName}#${issue.number}`}>

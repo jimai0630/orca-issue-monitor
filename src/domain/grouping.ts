@@ -3,6 +3,7 @@ import type {
   IssueGroup,
   MonitorSettingsSnapshot,
   MonitorSnapshot,
+  NextActionKind,
   SourceHealth,
   SourceStatus,
   UnassignedWorkspace,
@@ -10,6 +11,8 @@ import type {
 } from '../protocol'
 import { activityPriority, sortAgents, summarizeIssueActivity, type HostWorkspaceStatus } from './activity'
 import { extractWorktreeIssueLinks, type CliWorktreeRecord } from './identity'
+import type { WorkflowEventV1 } from './workflow-events'
+import { deriveIssueWorkflowProgress, pauseNeedsAttention } from './workflow-state'
 
 export interface HostWorkspaceRecord {
   id: string
@@ -47,6 +50,8 @@ export interface ReconcileInput {
   lastCliSyncAt: number | null
   workflowFeedStatus?: SourceStatus
   lastWorkflowSyncAt?: number | null
+  workflowEvents?: readonly WorkflowEventV1[]
+  workflowFeedStale?: boolean
   workflowEventCount?: number
   workflowRejectedCount?: number
   workflowUnsupportedVersions?: readonly (string | number)[]
@@ -353,6 +358,28 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     }
   }
 
+  // Index workflow events by canonical issue key and create buckets for feed-reported issues
+  const workflowEventsByIssue = new Map<string, WorkflowEventV1[]>()
+  if (input.workflowEvents && input.workflowEvents.length > 0) {
+    for (const ev of input.workflowEvents) {
+      const list = workflowEventsByIssue.get(ev.issue.canonicalKey) ?? []
+      list.push(ev)
+      workflowEventsByIssue.set(ev.issue.canonicalKey, list)
+
+      ensureBucket({
+        canonicalKey: ev.issue.canonicalKey,
+        host: ev.issue.host,
+        owner: ev.issue.owner,
+        repo: ev.issue.repo,
+        repoFullName: ev.issue.repoFullName,
+        number: ev.issue.number,
+        title: ev.issue.title,
+        url: ev.issue.url,
+        stale: Boolean(input.workflowFeedStale)
+      })
+    }
+  }
+
   const issues: IssueGroup[] = []
   const projectSet = new Set<string>()
 
@@ -367,6 +394,40 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       allAgents,
       fallbackObservedAt > 0 ? fallbackObservedAt : input.now
     )
+    const issueWfEvents = workflowEventsByIssue.get(bucket.canonicalKey) ?? []
+    const workflow = deriveIssueWorkflowProgress(
+      issueWfEvents,
+      allAgents,
+      Boolean(input.workflowFeedStale)
+    )
+
+    const workflowAttention = workflow ? pauseNeedsAttention(workflow.pause) : false
+    const needsAttention = summary.needsAttention || workflowAttention
+    const hasConcurrentWork = needsAttention && summary.counts.working > 0
+
+    let nextAction: NextActionKind = summary.nextAction
+    if (workflow?.pause) {
+      switch (workflow.pause.kind) {
+        case 'uncertain-handoff':
+          nextAction = 'jump-handoff'
+          break
+        case 'decision':
+          nextAction = 'jump-decision'
+          break
+        case 'workflow-blockage':
+          nextAction = 'jump-blockage'
+          break
+        case 'agent-prompt':
+          nextAction =
+            summary.primaryActivity === 'blocked' ? 'jump-blocked' : 'jump-waiting'
+          break
+      }
+    }
+
+    const lastObservedAt = workflow
+      ? Math.max(summary.lastObservedAt, workflow.lastObservedAt)
+      : summary.lastObservedAt
+
     projectSet.add(bucket.repoFullName)
 
     issues.push({
@@ -379,17 +440,21 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       number: bucket.number,
       title: bucket.title,
       url: bucket.url,
-      workflowStage: 'local-preview',
+      workflowStage: workflow ? workflow.stage : 'local-preview',
+      workflow,
       completed: bucket.completed,
       primaryActivity: summary.primaryActivity,
-      needsAttention: summary.needsAttention,
-      hasConcurrentWork: summary.hasConcurrentWork,
+      needsAttention,
+      hasConcurrentWork,
       counts: summary.counts,
-      nextAction: summary.nextAction,
+      nextAction,
       worktrees,
       agents: allAgents,
-      stale: bucket.stale || worktrees.some((wt) => wt.stale),
-      lastObservedAt: summary.lastObservedAt
+      stale:
+        bucket.stale ||
+        worktrees.some((wt) => wt.stale) ||
+        Boolean(workflow?.stale && worktrees.length === 0),
+      lastObservedAt
     })
   }
 

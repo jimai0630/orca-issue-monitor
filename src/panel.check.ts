@@ -11,7 +11,35 @@ import {
   SYNTHETIC_HOST_WORKSPACES,
   SYNTHETIC_PROJECTS
 } from './fixtures/discovery-fixtures'
+import {
+  WORKFLOW_FIXTURE_ANALYSIS,
+  WORKFLOW_FIXTURE_DEVELOPMENT,
+  WORKFLOW_FIXTURE_PLAN_DECISION,
+  WORKFLOW_FIXTURE_REVIEW,
+  WORKFLOW_FIXTURE_REVIEW_DECISION,
+  WORKFLOW_FIXTURE_REWORK,
+  WORKFLOW_FIXTURE_SUPERSEDED_RUN
+} from './fixtures/workflow-fixtures'
+import { parseWorkflowEvent, type WorkflowEventV1 } from './domain/workflow-events'
 import type { MonitorSnapshot } from './protocol'
+
+function parseSyntheticWorkflowEvents(): WorkflowEventV1[] {
+  const raw = [
+    WORKFLOW_FIXTURE_SUPERSEDED_RUN,
+    WORKFLOW_FIXTURE_ANALYSIS,
+    WORKFLOW_FIXTURE_PLAN_DECISION,
+    WORKFLOW_FIXTURE_DEVELOPMENT,
+    WORKFLOW_FIXTURE_REVIEW_DECISION,
+    WORKFLOW_FIXTURE_REVIEW,
+    WORKFLOW_FIXTURE_REWORK
+  ]
+  const out: WorkflowEventV1[] = []
+  for (const item of raw) {
+    const res = parseWorkflowEvent(item)
+    if (res.ok) out.push(res.event)
+  }
+  return out
+}
 
 function buildSyntheticSnapshot(overrides?: Partial<MonitorSnapshot>): MonitorSnapshot {
   const tracker = new ActivityTracker()
@@ -115,6 +143,51 @@ export default defineCheck({
         ...activeMultiIssue,
         settings: { ...activeMultiIssue.settings, language: 'zh-CN' as const }
       })
+    }
+  },
+  // Workflow stages, revision 2 pending decision, and retained superseded run
+  workflowStagesDark: {
+    theme: 'dark',
+    settings: { enableCliDiscovery: false, enableWorkflowFeed: true },
+    requests: {
+      'issues.snapshot': () => {
+        const tracker = new ActivityTracker()
+        for (const [workspaceId, agents] of Object.entries(SYNTHETIC_AGENTS_BY_WORKSPACE)) {
+          tracker.reconcileWorkspaceAgents(workspaceId, agents, SYNTHETIC_BASE_TIME, true)
+        }
+        return reconcileSnapshot({
+          now: SYNTHETIC_BASE_TIME,
+          hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
+          hostProjects: SYNTHETIC_PROJECTS,
+          hostTruncated: false,
+          hostStatus: 'ok',
+          cliWorktrees: SYNTHETIC_CLI_WORKTREES,
+          cliTruncated: false,
+          cliStatus: 'ok',
+          omittedHosts: [],
+          degradedReason: null,
+          lastHostSyncAt: SYNTHETIC_BASE_TIME,
+          lastCliSyncAt: SYNTHETIC_BASE_TIME,
+          workflowFeedStatus: 'ok',
+          lastWorkflowSyncAt: SYNTHETIC_BASE_TIME,
+          workflowEvents: parseSyntheticWorkflowEvents(),
+          workflowFeedStale: false,
+          agentsByWorkspace: new Map(
+            Object.keys(SYNTHETIC_AGENTS_BY_WORKSPACE).map((id) => [
+              id,
+              tracker.getForWorkspace(id)
+            ])
+          ),
+          detachedAgents: [],
+          previousSnapshot: null,
+          settings: {
+            language: 'en',
+            enableCliDiscovery: true,
+            showUnassignedByDefault: false,
+            enableWorkflowFeed: true
+          }
+        })
+      }
     }
   }
 })

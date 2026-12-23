@@ -475,6 +475,8 @@ export class IssueMonitorWorkerController {
       lastCliSyncAt: this.lastCliSyncAt,
       workflowFeedStatus: this.workflowFeedStatus,
       lastWorkflowSyncAt: this.lastWorkflowSyncAt,
+      workflowEvents: this.workflowEvents,
+      workflowFeedStale: this.workflowFeedStatus === 'stale',
       workflowEventCount: this.workflowEvents.length,
       workflowRejectedCount: this.workflowRejectedCount,
       workflowUnsupportedVersions: this.workflowUnsupportedVersions,

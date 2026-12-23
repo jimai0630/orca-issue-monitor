@@ -1,17 +1,108 @@
-// Shared panel <-> worker protocol and domain types for Orca Issue Monitor (v0.1.0).
+// Shared panel <-> worker protocol and domain types for Orca Issue Monitor.
 // Every type sent across plugin.request / orca.panels.post is plain JSON.
+
+import type {
+  WorkflowActorKind,
+  WorkflowCandidateRef,
+  WorkflowDecisionScope,
+  WorkflowHandoffState,
+  WorkflowOutcomeStatus,
+  WorkflowStage
+} from './domain/workflow-events'
+
+export type {
+  WorkflowActorKind,
+  WorkflowCandidateRef,
+  WorkflowDecisionScope,
+  WorkflowHandoffState,
+  WorkflowOutcomeStatus,
+  WorkflowStage
+}
 
 export type ActivityState = 'blocked' | 'waiting' | 'working' | 'idle' | 'unknown'
 
-export type WorkflowStageKind = 'local-preview'
+export type WorkflowStageKind = 'local-preview' | WorkflowStage
+
+export type WorkflowPauseKind =
+  | 'none'
+  | 'decision'
+  | 'agent-prompt'
+  | 'workflow-blockage'
+  | 'uncertain-handoff'
 
 export type NextActionKind =
+  | 'jump-decision'
+  | 'jump-handoff'
+  | 'jump-blockage'
   | 'jump-blocked'
   | 'jump-waiting'
   | 'monitor-working'
   | 'inspect-unknown'
   | 'review-idle'
   | 'inspect-empty'
+
+export interface WorkflowConversationTarget {
+  workspaceId: string | null
+  terminalId: string | null
+  sessionId: string | null
+  actorName: string | null
+}
+
+export interface WorkflowPendingPause {
+  kind: Exclude<WorkflowPauseKind, 'none'>
+  label: string | null
+  detail: string | null
+  decisionScope: WorkflowDecisionScope | null
+  handoffState: WorkflowHandoffState | null
+  revision: number
+  blockers: string[]
+  conversationTarget: WorkflowConversationTarget | null
+}
+
+export interface WorkflowStageHistoryEntry {
+  eventId: string
+  runId: string
+  sequence: number
+  stage: WorkflowStage
+  revision: number
+  observedAt: number
+  summary: string
+  outcomeStatus: WorkflowOutcomeStatus
+  actorName: string | null
+  actorKind: WorkflowActorKind
+  candidateId: string | null
+  superseded: boolean
+}
+
+export interface WorkflowRunSummary {
+  runId: string
+  label: string | null
+  superseded: boolean
+  retired: boolean
+  supersededByRunId: string | null
+  latestStage: WorkflowStage
+  latestRevision: number
+  latestObservedAt: number
+  eventCount: number
+}
+
+export interface IssueWorkflowProgress {
+  activeRunId: string
+  activeRunLabel: string | null
+  activeRunRetired: boolean
+  stage: WorkflowStage
+  revision: number
+  reviewRounds: number
+  lastMeaningfulUpdate: string | null
+  lastObservedAt: number
+  outcomeStatus: WorkflowOutcomeStatus
+  pause: WorkflowPendingPause | null
+  candidate: WorkflowCandidateRef | null
+  activeEvents: WorkflowStageHistoryEntry[]
+  supersededRuns: WorkflowRunSummary[]
+  supersededEvents: WorkflowStageHistoryEntry[]
+  stale: boolean
+}
 
 export type SourceStatus = 'ok' | 'partial' | 'stale' | 'unavailable' | 'disabled'
 
@@ -112,6 +203,7 @@ export interface IssueGroup {
   title: string | null
   url: string | null
   workflowStage: WorkflowStageKind
+  workflow: IssueWorkflowProgress | null
   completed: boolean
   primaryActivity: ActivityState
   needsAttention: boolean
