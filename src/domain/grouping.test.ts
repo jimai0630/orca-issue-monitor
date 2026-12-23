@@ -152,11 +152,81 @@ describe('GitHub issue identity and grouping (Issues #1 & #2)', () => {
     const preservedBeta = truncated.issues.find(
       (i) => i.canonicalKey === 'github:github.com:acme/beta#42'
     )
+    const freshAlpha = truncated.issues.find(
+      (i) => i.canonicalKey === 'github:github.com:acme/alpha#42'
+    )
     assert.ok(preservedBeta)
     assert.equal(preservedBeta.stale, true)
     assert.equal(preservedBeta.completed, false)
+    assert.ok(freshAlpha)
+    assert.equal(freshAlpha.stale, false)
     assert.equal(truncated.sourceHealth.host, 'partial')
     assert.equal(truncated.sourceHealth.cli, 'partial')
+  })
+
+  test('joins workspace.list identity:<key> with CLI identity.key and preserves real historical timestamps', () => {
+    const historicalTs = SYNTHETIC_BASE_TIME - 3_600_000
+    const snap = reconcileSnapshot({
+      now: SYNTHETIC_BASE_TIME,
+      hostWorkspaces: [
+        {
+          id: 'identity:wt2:local:synthetic-id-1',
+          kind: 'worktree',
+          name: 'alpha-88',
+          project: 'alpha',
+          projectId: 'github:acme/alpha',
+          path: '/synthetic/wt/alpha-88',
+          branch: 'feat/issue-88',
+          hostId: 'local',
+          status: {
+            state: 'inactive',
+            unread: false,
+            terminalCount: 0,
+            lastActivityAt: historicalTs
+          }
+        }
+      ],
+      hostProjects: SYNTHETIC_PROJECTS,
+      hostTruncated: false,
+      hostStatus: 'ok',
+      cliWorktrees: [
+        {
+          id: 'repo-alpha::/synthetic/wt/alpha-88',
+          identity: { key: 'wt2:local:synthetic-id-1' },
+          projectId: 'github:acme/alpha',
+          hostId: 'local',
+          path: '/synthetic/wt/alpha-88-different-symlink',
+          branch: 'refs/heads/feat/issue-88',
+          displayName: 'alpha-88',
+          linkedIssue: 88,
+          linkedItems: [
+            {
+              provider: 'github',
+              type: 'issue',
+              number: 88,
+              title: 'Verify identity join key',
+              url: 'https://github.com/acme/alpha/issues/88'
+            }
+          ],
+          lastActivityAt: historicalTs
+        }
+      ],
+      cliTruncated: false,
+      cliStatus: 'partial',
+      omittedHosts: ['runtime:remote-1'],
+      degradedReason: 'cli-omitted-hosts',
+      lastHostSyncAt: SYNTHETIC_BASE_TIME,
+      lastCliSyncAt: SYNTHETIC_BASE_TIME,
+      agentsByWorkspace: new Map(),
+      detachedAgents: [],
+      previousSnapshot: null,
+      settings: DEFAULT_SETTINGS
+    })
+
+    assert.equal(snap.uniqueIssueCount, 1)
+    assert.equal(snap.issues[0].stale, false)
+    assert.equal(snap.issues[0].lastObservedAt, historicalTs)
+    assert.equal(snap.issues[0].nextAction, 'inspect-empty')
   })
 
   test('removes a deleted workspace only on a complete snapshot', () => {

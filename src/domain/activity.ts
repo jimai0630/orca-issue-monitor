@@ -285,6 +285,11 @@ export class ActivityTracker {
         this.terminalOccupants.set(terminalId, sessionKey)
       }
 
+      const observedFromAgent =
+        typeof item.stateStartedAt === 'number' && item.stateStartedAt > 0
+          ? item.stateStartedAt
+          : observedAt
+
       this.sessions.set(sessionKey, {
         sessionKey,
         sessionId,
@@ -299,7 +304,7 @@ export class ActivityTracker {
         turnEnded,
         lastOutcome: existing?.lastOutcome ?? null,
         stateStartedAt: item.stateStartedAt,
-        lastObservedAt: Math.max(observedAt, existing?.lastObservedAt ?? 0),
+        lastObservedAt: Math.max(observedFromAgent, existing?.lastObservedAt ?? 0),
         live: true,
         stale: false,
         paneReused: false,
@@ -467,6 +472,7 @@ export function summarizeIssueActivity(
   const needsAttention = counts.blocked > 0 || counts.waiting > 0
   const hasConcurrentWork = needsAttention && counts.working > 0
 
+  const hasTurnEnded = agents.some((a) => a.turnEnded)
   let nextAction: NextActionKind
   switch (primaryActivity) {
     case 'blocked':
@@ -482,7 +488,7 @@ export function summarizeIssueActivity(
       nextAction = 'inspect-unknown'
       break
     default:
-      nextAction = 'review-idle'
+      nextAction = agents.length === 0 || !hasTurnEnded ? 'inspect-empty' : 'review-idle'
       break
   }
 

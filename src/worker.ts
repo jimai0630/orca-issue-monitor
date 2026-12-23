@@ -82,7 +82,7 @@ export class IssueMonitorWorkerController {
   private readonly orca: OrcaWorkerApi
   private readonly cliDiscoverer: CliDiscoverer
   private readonly now: () => number
-  private readonly localeHint: string
+  private localeHint: string
   private readonly tracker = new ActivityTracker()
   private readonly disposables: Disposable[] = []
 
@@ -120,12 +120,25 @@ export class IssueMonitorWorkerController {
 
     this.disposables.push(
       this.orca.panels.handle('issues.snapshot', async (input) => {
+        const localeChanged =
+          typeof input?.locale === 'string' &&
+          input.locale.trim().length > 0 &&
+          input.locale !== this.localeHint
+        if (localeChanged && input?.locale) {
+          this.localeHint = input.locale
+        }
         if (input?.force || !this.snapshot || this.lastHostSyncAt === null) {
           return this.refresh('panel-request')
+        }
+        if (localeChanged) {
+          await this.updateStatusBar(this.snapshot)
         }
         return this.snapshot
       }),
       this.orca.panels.handle('issues.refresh', async (input) => {
+        if (typeof input?.locale === 'string' && input.locale.trim().length > 0) {
+          this.localeHint = input.locale
+        }
         return this.refresh(input?.reason ?? 'manual-refresh')
       }),
       this.orca.panels.handle('issues.navigate', async (input) => {
@@ -399,10 +412,20 @@ export class IssueMonitorWorkerController {
     })
   }
 
+  private isUnavailable(snapshot: MonitorSnapshot): boolean {
+    return (
+      snapshot.sourceHealth.host === 'unavailable' ||
+      snapshot.sourceHealth.cli === 'unavailable'
+    )
+  }
+
   private isDegraded(snapshot: MonitorSnapshot): boolean {
     return (
-      snapshot.sourceHealth.host !== 'ok' ||
-      (snapshot.sourceHealth.cli !== 'ok' && snapshot.sourceHealth.cli !== 'disabled') ||
+      this.isUnavailable(snapshot) ||
+      snapshot.sourceHealth.host === 'stale' ||
+      snapshot.sourceHealth.host === 'partial' ||
+      snapshot.sourceHealth.cli === 'stale' ||
+      snapshot.sourceHealth.cli === 'partial' ||
       snapshot.sourceHealth.hostTruncated ||
       snapshot.sourceHealth.cliTruncated
     )
@@ -436,12 +459,13 @@ export class IssueMonitorWorkerController {
     if (!this.orca.host.has('statusBar.update')) return
     const locale = resolveLocale(this.settings.language, this.localeHint)
     const m = getMessages(locale)
+    const unavailable = this.isUnavailable(snapshot)
     const degraded = this.isDegraded(snapshot)
 
     const tone =
       snapshot.attentionIssueCount > 0
         ? 'warning'
-        : degraded
+        : unavailable
           ? 'danger'
           : snapshot.workingIssueCount > 0
             ? 'accent'
@@ -452,7 +476,7 @@ export class IssueMonitorWorkerController {
         snapshot.uniqueIssueCount,
         snapshot.attentionIssueCount,
         snapshot.workingIssueCount,
-        degraded
+        unavailable
       )
       .slice(0, 64)
     const tooltip = m

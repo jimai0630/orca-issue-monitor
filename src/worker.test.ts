@@ -121,6 +121,14 @@ describe('Issue Monitor worker integration', () => {
     // Command runs cleanly
     const cmdOut = await worker.command('issue-monitor.refresh')
     assert.equal(typeof cmdOut, 'string')
+
+    // Panel locale hint syncs status bar wording when language setting is 'auto'
+    host.respond('settings.get', {
+      settings: { language: 'auto', enableCliDiscovery: true, showUnassignedByDefault: false }
+    })
+    await worker.request('issues.refresh', { reason: 'locale-check', locale: 'zh-CN' })
+    const zhStatus = host.callsOf('statusBar.update').at(-1) as { text: string }
+    assert.match(zhStatus.text, /待处理/)
     assert.deepEqual(worker.refusals, [])
 
     await worker.deactivate()

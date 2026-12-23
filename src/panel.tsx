@@ -90,13 +90,20 @@ function overallSourceStatus(snap: MonitorSnapshot): SourceStatus {
   return 'ok'
 }
 
-async function fetchSnapshot(force = false): Promise<void> {
+async function fetchSnapshot(force = false, localeOverride?: string): Promise<void> {
   set(refreshingAtom, true)
   set(loadErrorAtom, null)
+  const effectiveLocale = localeOverride ?? read(languageOverrideAtom) ?? env.locale
   try {
     const next = force
-      ? await plugin.request('issues.refresh', { reason: 'panel-button' })
-      : await plugin.request('issues.snapshot', { force: false })
+      ? await plugin.request('issues.refresh', {
+          reason: 'panel-button',
+          locale: effectiveLocale === 'auto' ? env.locale : effectiveLocale
+        })
+      : await plugin.request('issues.snapshot', {
+          force: false,
+          locale: effectiveLocale === 'auto' ? env.locale : effectiveLocale
+        })
     set(snapshotAtom, next)
   } catch (err) {
     set(loadErrorAtom, err instanceof Error ? err.message : String(err))
@@ -133,7 +140,11 @@ async function runNavigate(req: NavigateRequest): Promise<void> {
 }
 
 function toggleLocale(current: 'en' | 'zh-CN'): void {
-  set(languageOverrideAtom, current === 'zh-CN' ? 'en' : 'zh-CN')
+  const nextLocale: 'en' | 'zh-CN' = current === 'zh-CN' ? 'en' : 'zh-CN'
+  set(languageOverrideAtom, nextLocale)
+  void plugin.request('issues.snapshot', { force: false, locale: nextLocale }).catch(() => {
+    // Status bar locale sync is best-effort
+  })
 }
 
 export function setup(ctx: PanelContext): void {
@@ -180,7 +191,6 @@ function renderDegradedCallout(snap: MonitorSnapshot, m: Messages) {
 }
 
 function renderIssueCard(issue: IssueGroup, m: Messages) {
-  const hasTurnEnded = issue.agents.some((a) => a.turnEnded)
   const displayTitle = issue.title ?? `${issue.repoFullName}#${issue.number}`
 
   return (
@@ -213,12 +223,6 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
             <Badge tone="accent">{m.concurrentWorkHint(issue.counts.working)}</Badge>
           ) : null}
         </Row>
-
-        {issue.primaryActivity === 'idle' && hasTurnEnded ? (
-          <Text size="xs" muted>
-            {m.turnEndedHint}
-          </Text>
-        ) : null}
 
         <Text size="xs">
           {`${m.nextActionLabel}: ${m.nextActions[issue.nextAction]}`}

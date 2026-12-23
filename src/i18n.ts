@@ -101,7 +101,8 @@ const EN: Messages = {
     'jump-waiting': 'Jump to waiting agent',
     'monitor-working': 'Inspect active agent',
     'inspect-unknown': 'Verify stale or unknown session',
-    'review-idle': 'Inspect worktree (turn ended — not complete)'
+    'review-idle': 'Inspect idle worktree (turn ended — not complete)',
+    'inspect-empty': 'Open worktree to inspect progress'
   },
   turnEndedHint: 'Turn ended (not marked complete or PR-ready)',
   concurrentWorkHint: (n) => `${n} other ${n === 1 ? 'agent' : 'agents'} still working`,
@@ -121,9 +122,9 @@ const EN: Messages = {
   degradedCliDisabledTitle: 'CLI issue discovery disabled',
   degradedCliDisabledBody:
     'Host API fallback mode is active. Enable CLI discovery in plugin settings to read linked GitHub issues.',
-  degradedPartialTitle: 'Partial snapshot — stale rows preserved',
+  degradedPartialTitle: 'Partial snapshot (remote host omitted or truncated)',
   degradedPartialBody:
-    'Results were truncated or omitted a remote host. Missing rows are kept as stale and never marked complete.',
+    'Fresh local issues stay live. Unreturned rows remain marked stale and are never marked complete.',
   degradedHostTitle: 'Orca Host API degraded',
   degradedHostBody:
     'Could not read the latest workspace list. Displaying last known state as stale.',
@@ -203,7 +204,8 @@ const ZH_CN: Messages = {
     'jump-waiting': '前往等待输入的 Agent',
     'monitor-working': '查看运行中的 Agent',
     'inspect-unknown': '核对过期或未知会话',
-    'review-idle': '查看工作树（回合已结束，未标记完成）'
+    'review-idle': '复核空闲工作树（回合已结束，未标记完成）',
+    'inspect-empty': '打开工作树查看进度'
   },
   turnEndedHint: '回合已结束（不会自动标记完成或可提 PR）',
   concurrentWorkHint: (n) => `另有 ${n} 个 Agent 仍在运行`,
@@ -223,9 +225,9 @@ const ZH_CN: Messages = {
   degradedCliDisabledTitle: '已关闭 CLI 关联发现',
   degradedCliDisabledBody:
     '当前处于 Host API 降级模式。可在插件设置中重新开启 CLI 读取以获取关联 GitHub Issue。',
-  degradedPartialTitle: '快照不完整 — 已保留旧记录',
+  degradedPartialTitle: '部分快照（未覆盖远端主机或已截断）',
   degradedPartialBody:
-    '列表结果被截断或未覆盖部分远端主机。未返回条目以过期状态保留，绝不会误标为已完成。',
+    '本机实时 Issue 正常显示；未返回条目保留为过期状态，绝不误标为已完成。',
   degradedHostTitle: 'Orca Host API 暂不可用',
   degradedHostBody: '未能拉取最新工作树列表，当前展示上次缓存并标记为过期。',
   loadingTitle: '正在加载关联 Issue…',

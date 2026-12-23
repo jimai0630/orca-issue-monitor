@@ -113,9 +113,14 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
   if (input.cliWorktrees) {
     for (const wt of input.cliWorktrees) {
       cliById.set(wt.id, wt)
+      if (wt.identity?.key) {
+        cliById.set(`identity:${wt.identity.key}`, wt)
+        cliById.set(wt.identity.key, wt)
+      }
       cliByHostPath.set(`${wt.hostId ?? 'local'}::${wt.path}`, wt)
     }
   }
+  const omittedHostSet = new Set(input.omittedHosts)
 
   const isHostComplete = input.hostStatus === 'ok' && !input.hostTruncated
   const isCliComplete =
@@ -196,12 +201,14 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     const projectId = cliMatch?.projectId ?? ws.projectId ?? null
     const projectName =
       ws.project ?? (projectId ? projectNameById.get(projectId) ?? null : null)
-    const lastObservedAt = Math.max(
+    const maxKnownActivityAt = Math.max(
       ws.status?.lastActivityAt ?? 0,
       cliMatch?.lastActivityAt ?? 0,
-      agents[0]?.lastObservedAt ?? 0,
-      input.now
+      ...agents.map((a) => a.lastObservedAt)
     )
+    const lastObservedAt = maxKnownActivityAt > 0 ? maxKnownActivityAt : input.now
+    const hostId = ws.hostId ?? cliMatch?.hostId ?? null
+    const isHostOmitted = hostId !== null && omittedHostSet.has(hostId)
 
     if (cliMatch) {
       const extracted = extractWorktreeIssueLinks(cliMatch)
@@ -212,12 +219,12 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
           name: ws.name || cliMatch.displayName || ws.path,
           branch: cleanBranchName(ws.branch ?? cliMatch.branch),
           path: ws.path,
-          hostId: ws.hostId ?? cliMatch.hostId ?? null,
+          hostId,
           projectId,
           projectName,
           pullRequests: extracted.pullRequests,
           agents,
-          stale: !isCliComplete,
+          stale: isHostOmitted,
           lastObservedAt
         }
         for (const issueRef of extracted.issues) {
@@ -348,9 +355,12 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     const allAgents = sortAgents(worktrees.flatMap((wt) => wt.agents))
     const fallbackObservedAt = worktrees.reduce(
       (max, wt) => Math.max(max, wt.lastObservedAt),
-      input.now
+      0
     )
-    const summary = summarizeIssueActivity(allAgents, fallbackObservedAt)
+    const summary = summarizeIssueActivity(
+      allAgents,
+      fallbackObservedAt > 0 ? fallbackObservedAt : input.now
+    )
     projectSet.add(bucket.repoFullName)
 
     issues.push({

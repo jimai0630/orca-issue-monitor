@@ -10,6 +10,11 @@ export interface CliLinkedItem {
 
 export interface CliWorktreeRecord {
   id: string
+  identity?: {
+    key?: string | null
+    executionHostId?: string | null
+    instanceId?: string | null
+  } | null
   repoId?: string | null
   projectId?: string | null
   hostId?: string | null

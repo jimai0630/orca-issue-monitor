@@ -72,7 +72,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ text: 'Stage: Local preview' }))
     assert.ok(panel.find({ text: 'Activity: Waiting' }))
     assert.ok(panel.find({ text: /2 other agents still working/ }))
-    assert.ok(panel.find({ text: /Turn ended \(not marked complete or PR-ready\)/ }))
+    assert.ok(panel.find({ text: /Inspect idle worktree \(turn ended — not complete\)/ }))
 
     // Search by repository / number / title
     await panel.type({ label: 'Search issues' }, '#43')

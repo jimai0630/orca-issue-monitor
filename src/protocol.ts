@@ -11,6 +11,7 @@ export type NextActionKind =
   | 'monitor-working'
   | 'inspect-unknown'
   | 'review-idle'
+  | 'inspect-empty'
 
 export type SourceStatus = 'ok' | 'partial' | 'stale' | 'unavailable' | 'disabled'
 
@@ -204,8 +205,14 @@ export type NavigateResult =
 
 declare module 'orca' {
   interface PluginRequests {
-    'issues.snapshot': { input: { force?: boolean } | undefined; output: MonitorSnapshot }
-    'issues.refresh': { input: { reason?: string } | undefined; output: MonitorSnapshot }
+    'issues.snapshot': {
+      input: { force?: boolean; locale?: string } | undefined
+      output: MonitorSnapshot
+    }
+    'issues.refresh': {
+      input: { reason?: string; locale?: string } | undefined
+      output: MonitorSnapshot
+    }
     'issues.navigate': { input: NavigateRequest; output: NavigateResult }
   }
   interface PluginPanelEvents {
