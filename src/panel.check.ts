@@ -1,7 +1,12 @@
 // Named scenarios for `orca plugin check`.
 // Every scenario uses 100% synthetic data and never touches real user repositories or CLI state.
 import { defineCheck } from 'orca/testing'
-import { buildSnapshot, runningPartialSnapshot, workflowDeliverySnapshot } from './fixtures/panel-fixtures'
+import {
+  buildSnapshot,
+  completedSnapshot,
+  runningPartialSnapshot,
+  workflowDeliverySnapshot
+} from './fixtures/panel-fixtures'
 
 const activeMultiIssue = buildSnapshot()
 
@@ -55,6 +60,29 @@ export default defineCheck({
     settings: { enableCliDiscovery: false },
     requests: {
       'issues.snapshot': runningPartialSnapshot
+    }
+  },
+  completedOnly: {
+    theme: 'light',
+    settings: { enableCliDiscovery: false },
+    requests: {
+      'issues.snapshot': () => {
+        const snap = completedSnapshot()
+        return {
+          ...snap,
+          issues: snap.issues.filter((issue) => issue.completed),
+          uniqueIssueCount: 1,
+          attentionIssueCount: 0,
+          workingIssueCount: 0
+        }
+      }
+    }
+  },
+  agentTypes: {
+    theme: 'dark',
+    settings: { enableCliDiscovery: false },
+    requests: {
+      'issues.snapshot': completedSnapshot
     }
   },
   // Degraded CLI unavailable disclosure

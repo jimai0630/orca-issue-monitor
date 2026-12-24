@@ -104,6 +104,27 @@ export function runningPartialSnapshot(): MonitorSnapshot {
   })
 }
 
+export function completedSnapshot(): MonitorSnapshot {
+  const ui = 'repo-alpha::/synthetic/wt/alpha-42-ui'
+  return buildSnapshot({}, {
+    githubStatus: 'ok',
+    githubRepos: new Map([['github.com::acme/beta', {
+      host: 'github.com',
+      repoFullName: 'acme/beta',
+      syncedAt: SYNTHETIC_BASE_TIME,
+      issues: new Map([[42, {
+        number: 42, state: 'CLOSED', stateReason: 'COMPLETED', title: null, url: null
+      }]]),
+      pullRequests: [],
+      stale: false,
+      errorKind: null
+    }]])
+  }, {
+    ...SYNTHETIC_AGENTS_BY_WORKSPACE,
+    [ui]: [{ ...SYNTHETIC_AGENTS_BY_WORKSPACE[ui][0], agent: 'antigravity', title: 'UI review' }]
+  })
+}
+
 export function workflowDeliverySnapshot(): MonitorSnapshot {
   const betaReady = {
     ...WORKFLOW_FIXTURE_FINALIZATION,

@@ -106,6 +106,9 @@ export interface Messages {
     'permission-denied': string
   }
   completedSectionTitle: (count: number) => string
+  completedEmpty: string
+  completedSyncOff: string
+  completedNoMatches: string
   unassignedSectionTitle: (count: number) => string
   unassignedSectionDesc: string
   unassignedReasonUnlinked: string
@@ -340,6 +343,9 @@ const EN: Messages = {
       'Grant workspace:write access in Orca plugin settings to focus terminals or open workspaces.'
   },
   completedSectionTitle: (n) => `Completed (${n})`,
+  completedEmpty: 'No completed issues yet. Closed issues stay active while work or blockers remain.',
+  completedSyncOff: 'No completed issues yet. GitHub sync is off. Idle agents do not mark an issue complete.',
+  completedNoMatches: 'No completed issues match this project and search.',
   unassignedSectionTitle: (n) => `Unassigned workspaces (${n})`,
   unassignedSectionDesc: 'Workspaces without a verified GitHub issue link stay inspectable here.',
   unassignedReasonUnlinked: 'Unlinked',
@@ -573,6 +579,9 @@ const ZH_CN: Messages = {
     'permission-denied': '请在 Orca 插件设置中授予 workspace:write 权限以支持跳转。'
   },
   completedSectionTitle: (n) => `已完成 (${n})`,
+  completedEmpty: '暂无已完成的 Issue。已关闭但仍有任务运行或存在阻塞的 Issue 会保留在活动列表中。',
+  completedSyncOff: '暂无已完成的 Issue。尚未开启 GitHub 同步，Agent 空闲不会计为完成。',
+  completedNoMatches: '当前项目和搜索条件下没有已完成的 Issue。',
   unassignedSectionTitle: (n) => `未归属工作树 (${n})`,
   unassignedSectionDesc: '未关联或关联信息不明确的工作树会保留在此供排查。',
   unassignedReasonUnlinked: '未关联',

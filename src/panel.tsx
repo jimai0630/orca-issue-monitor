@@ -25,6 +25,7 @@ import {
   Stack,
   Text,
   update,
+  type IconName,
   type PanelContext,
   type Tone
 } from 'orca'
@@ -54,6 +55,7 @@ const loadErrorAtom = atom<string | null>(null)
 const searchAtom = atom<string>('')
 const projectFilterAtom = atom('issueMonitor.projectFilter', 'all', { persist: 'plugin' })
 const statusFilterAtom = atom<StatusTab>('all')
+const completedOpenAtom = atom<boolean | null>(null)
 const sourceNoticeOpenAtom = atom<boolean>(false)
 const cardExpandOverridesAtom = atom<Record<string, boolean>>({})
 const collapsedReposAtom = atom<Record<string, boolean>>({})
@@ -421,8 +423,51 @@ function renderProgress(issue: IssueGroup, m: Messages) {
   )
 }
 
+// The component catalog has no provider logos. Pair native icons with the host's
+// agent kind, so renamed sessions stay identifiable without parsing their titles.
+const agentTypes = new Map<string, [IconName, string]>([
+  ['codex', ['code', 'Codex']],
+  ['antigravity', ['rocket', 'Antigravity']],
+  ['agy', ['rocket', 'Antigravity']],
+  ['claude', ['zap', 'Claude']],
+  ['gemini', ['star', 'Gemini']],
+  ['opencode', ['terminal', 'OpenCode']],
+  ['opencode2', ['terminal', 'OpenCode']],
+  ['copilot', ['bot', 'Copilot']],
+  ['cursor', ['layers', 'Cursor']],
+  ['qwen-code', ['blocks', 'Qwen Code']],
+  ['kiro', ['lightbulb', 'Kiro']],
+  ['codebuddy', ['puzzle', 'CodeBuddy']],
+  ['qoder', ['wrench', 'Qoder']],
+  ['qoder-cn', ['wrench', 'Qoder']],
+  ['pi', ['gauge', 'Pi']],
+  ['mimo-code', ['cloud', 'MiMo Code']],
+  ['droid', ['plug', 'Droid']],
+  ['grok', ['globe', 'Grok']],
+  ['devin', ['hammer', 'Devin']],
+  ['omp', ['activity', 'OMP']],
+  ['prime-agent', ['flag', 'Prime Agent']],
+  ['kimi', ['book', 'Kimi']],
+  ['muse', ['edit', 'Muse']],
+  ['zcode', ['file-text', 'ZCode']],
+  ['dsh', ['package', 'DSH']],
+  ['jcode', ['branch', 'JCode']],
+  ['hermes', ['link', 'Hermes']]
+])
+
+function agentIdentity(agent: AgentRecord) {
+  const kind = agent.agentKind?.trim()
+  const provider = kind ? agentTypes.get(kind.toLowerCase()) : undefined
+  const icon: IconName = provider?.[0] ?? 'agent'
+  const name = provider?.[1] ?? kind
+  const title = agent.title?.trim() || name || agent.sessionKey
+  // Reserve the start of the line for the session name on narrow sidebars.
+  const suffix = name && !title.toLowerCase().includes(name.toLowerCase()) ? ` · ${name}` : ''
+  return { icon, title, suffix }
+}
+
 function renderAgentRow(agent: AgentRecord, m: Messages) {
-  const title = agent.title || agent.agentKind || agent.sessionKey
+  const { icon, title, suffix } = agentIdentity(agent)
   const statusSuffix = [
     m.activityNames[agent.activityState],
     agent.paneReused ? m.paneReusedBadge : null,
@@ -438,6 +483,7 @@ function renderAgentRow(agent: AgentRecord, m: Messages) {
   return (
     <ListItem
       key={agent.sessionKey}
+      icon={icon}
       disabled={!agent.workspaceId}
       onPress={() => {
         // Without a session ID, a stale terminal handle cannot identify its original occupant.
@@ -475,6 +521,7 @@ function renderAgentRow(agent: AgentRecord, m: Messages) {
           )}
           <Text size="xs" truncate>
             {title}
+            {suffix ? <Text size="xs" muted>{suffix}</Text> : null}
           </Text>
         </Box>
         <Box shrink={false} maxWidth="65%">
@@ -798,6 +845,11 @@ export default function IssueMonitorPanel() {
     ? selectVisibleIssues(snap.issues, { project: safeProjectValue, search })
     : { active: [], completed: [], totalMatching: 0 }
 
+  // Only auto-open when the project/search would otherwise hide every result.
+  const completedOpen =
+    read(completedOpenAtom) ??
+    (filtered.active.length === 0 && filtered.completed.length > 0)
+
   // Counts describe the selected project and stay stable while the user types.
   const tabCounts = { all: 0, attention: 0, working: 0, idle: 0 }
   for (const issue of snap?.issues ?? []) {
@@ -1001,6 +1053,29 @@ export default function IssueMonitorPanel() {
         </Box>
       ) : null}
 
+      {snap && !snap.loading ? (
+        <Collapsible
+          title={m.completedSectionTitle(filtered.completed.length)}
+          open={completedOpen}
+          onChange={(open) => set(completedOpenAtom, open)}
+        >
+          {completedOpen ? (
+            <Stack gap="xs">
+              {filtered.completed.length > 0 ? (
+                renderRepositoryGroups(filtered.completed, m, collapsedRepos, expandOverrides)
+              ) : (
+                <Text size="xs" muted>
+                  {snap.issues.some((issue) => issue.completed)
+                    ? m.completedNoMatches
+                    : snap.settings.enableGitHubSync ? m.completedEmpty : m.completedSyncOff}
+                </Text>
+              )}
+              <Separator />
+            </Stack>
+          ) : null}
+        </Collapsible>
+      ) : null}
+
       {!snap || snap.loading ? (
         <Stack gap="xs">
           <Text size="sm" muted>
@@ -1035,17 +1110,6 @@ export default function IssueMonitorPanel() {
       ) : (
         <Stack gap="sm">
           {renderRepositoryGroups(visibleActive, m, collapsedRepos, expandOverrides)}
-
-          {statusFilter === 'all' && filtered.completed.length > 0 ? (
-            <Collapsible
-              title={m.completedSectionTitle(filtered.completed.length)}
-              defaultOpen={false}
-            >
-              <Stack gap="xs">
-                {renderRepositoryGroups(filtered.completed, m, collapsedRepos, expandOverrides)}
-              </Stack>
-            </Collapsible>
-          ) : null}
         </Stack>
       )}
 
@@ -1103,18 +1167,21 @@ export default function IssueMonitorPanel() {
           description={m.detachedSectionDesc}
           defaultOpen={false}
         >
-          <Stack gap="xs">
-            {snap.detachedAgents.map((agent) => (
-              <Row key={agent.sessionKey} justify="between" align="center" gap="xs" wrap>
-                <Text size="xs" truncate>
-                  {agent.title ?? agent.sessionKey}
-                </Text>
-                <Badge tone={activityTone(agent.activityState)}>
-                  {m.activityNames[agent.activityState]}
-                </Badge>
-              </Row>
-            ))}
-          </Stack>
+          <List label={m.detachedSectionTitle(snap.detachedAgents.length)}>
+            {snap.detachedAgents.map((agent) => {
+              const { icon, title, suffix } = agentIdentity(agent)
+              return (
+                <ListItem key={agent.sessionKey} icon={icon}>
+                  <Row justify="between" align="center" gap="xs" wrap>
+                    <Text size="xs" truncate>{title}{suffix}</Text>
+                    <Badge tone={activityTone(agent.activityState)}>
+                      {m.activityNames[agent.activityState]}
+                    </Badge>
+                  </Row>
+                </ListItem>
+              )
+            })}
+          </List>
         </Collapsible>
       ) : null}
     </Stack>
