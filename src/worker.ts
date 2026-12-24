@@ -145,16 +145,8 @@ export class IssueMonitorWorkerController {
   private workflowFeedPath = ''
   private ghPath = ''
   private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
-  // Tickets distinguish overlapping requests even when the host clock hasn't advanced.
   private readonly metadataTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly agentQueries = new Map<string, symbol>()
-
-  private beginAgentQuery(workspaceId: string) {
-    const ticket = Symbol()
-    this.agentQueries.set(workspaceId, ticket)
-    return () => !this.disposed && this.agentQueries.get(workspaceId) === ticket
-  }
-
   private eventTimer?: ReturnType<typeof setTimeout>
   private lastPosted: MonitorSnapshot | null = null
   private statusSignature = ''
@@ -248,8 +240,7 @@ export class IssueMonitorWorkerController {
           this.agentQueries.delete(id)
           if (this.tracker.needsMetadata(result.sessionKey)) this.queueMetadata(id)
         }
-        const state = payload.mainAgent?.state ?? payload.state
-        await this.publishEvent(state === 'blocked' || state === 'waiting')
+        await this.publishEvent(!!result.newAttention)
       }),
       this.orca.events.on('workspace.created', async () => {
         await this.refresh('workspace.created')
@@ -275,6 +266,13 @@ export class IssueMonitorWorkerController {
 
     // Rebuild live state on activation immediately; never leave cached stale data unrefreshed.
     await this.refresh('activation')
+  }
+
+  // Tickets distinguish overlapping requests even when the host clock hasn't advanced.
+  private beginAgentQuery(workspaceId: string) {
+    const ticket = Symbol()
+    this.agentQueries.set(workspaceId, ticket)
+    return () => !this.disposed && this.agentQueries.get(workspaceId) === ticket
   }
 
   private queueMetadata(workspaceId: string) {

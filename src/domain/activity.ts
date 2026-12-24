@@ -27,6 +27,7 @@ export interface HostWorkspaceStatus {
 
 export interface EventApplyResult {
   applied: boolean
+  newAttention?: boolean
   reason: 'applied' | 'duplicate' | 'late-event'
   sessionKey: string
   paneReusedSessionKey: string | null
@@ -103,8 +104,8 @@ export function buildSessionKey(params: {
 
 export class ActivityTracker {
   private readonly sessions = new Map<string, AgentRecord>()
-  // A removed, ended turn may still be returned by agents.list. Remember only
-  // that exact observation, never suppress a later turn on the same session.
+  // Retain the most recent dismissed turn marker, including stale sessions.
+  // Anonymous terminal handles may be reused, so never suppress them by handle.
   private readonly dismissed = new Map<string, string>()
   private readonly paneOccupants = new Map<string, string>()
   private readonly terminalOccupants = new Map<string, string>()
@@ -124,7 +125,8 @@ export class ActivityTracker {
     }
     for (const record of records) {
       const key = record.sessionKey
-      if (record.live && record.turnEnded && record.rawState === 'done') {
+      if (record.sessionId && (record.stateStartedAt ?? 0) > 0 &&
+          (!record.live || (record.turnEnded && record.rawState === 'done'))) {
         this.dismissed.set(key, JSON.stringify([
           record.workspaceId, record.terminalId, record.stateStartedAt
         ]))
@@ -220,6 +222,12 @@ export class ActivityTracker {
       return { applied: false, reason: 'duplicate', sessionKey, paneReusedSessionKey: null }
     }
 
+    for (const owner of [paneKey && this.paneOccupants.get(paneKey),
+      terminalId && this.terminalOccupants.get(terminalId)]) {
+      if (owner && owner !== sessionKey && (this.sessions.get(owner)?.lastObservedAt ?? 0) > event.receivedAt) {
+        return { applied: false, reason: 'late-event', sessionKey, paneReusedSessionKey: null }
+      }
+    }
     if (event.mainAgent) {
       this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, effectiveState, stateStartedAt)
     }
@@ -308,7 +316,10 @@ export class ActivityTracker {
     }
 
     this.sessions.set(sessionKey, nextRecord)
-    return { applied: true, reason: 'applied', sessionKey, paneReusedSessionKey }
+    const newAttention = (activityState === 'blocked' || activityState === 'waiting') &&
+      (!existing?.live || existing.stale || existing.activityState !== activityState ||
+        existing.terminalId !== terminalId || existing.workspaceId !== workspaceId)
+    return { applied: true, reason: 'applied', sessionKey, paneReusedSessionKey, newAttention }
   }
 
   reconcileWorkspaceAgents(

@@ -162,3 +162,17 @@ test('a local CLI identity alias needs a unique matching path and execution host
   assert.deepEqual(verified([{ ...local, identity: { key: 'stable', executionHostId: 'remote' } }]), [])
   assert.deepEqual(verified([{ ...local, identity: { key: 'other', executionHostId: 'local' } }]), [])
 })
+
+test('repeated signals from an already blocked session use one update window', async () => {
+  const { worker } = await start()
+  const before = worker.posts.length
+  try {
+    for (let i = 0; i < 12; i++) {
+      await worker.emit('agent.status.changed', { workspaceId: beta, sessionId: 'sess-beta-42',
+        paneKey: 'p', terminalId: 'term-beta-42', state: 'blocked', receivedAt: base + i })
+      if (i === 0) assert.equal(worker.posts.length, before + 1)
+    }
+    await new Promise(resolve => setTimeout(resolve, 130))
+    assert.ok(worker.posts.length - before <= 3)
+  } finally { await worker.deactivate() }
+})

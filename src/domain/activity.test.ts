@@ -237,3 +237,18 @@ test('only a proven continuation of the same anonymous turn can acquire a sessio
     assert.equal(tracker.getAll()[0].agentKind, start === 100 ? 'codex' : null)
   }
 })
+
+test('late prior occupants cannot displace a new occupant or resurrect removed stale records', () => {
+  const old = { workspaceId: 'w', terminalId: 't', paneKey: 'p', sessionId: 'old',
+    receivedAt: 100, state: 'working' as const }
+  const tracker = new ActivityTracker()
+  tracker.applyEvent(old)
+  tracker.applyEvent({ ...old, sessionId: 'new', receivedAt: 200 })
+  tracker.applyEvent({ ...old, receivedAt: 150 })
+  assert.deepEqual(tracker.getAll().filter(a => a.live).map(a => a.sessionId), ['new'])
+  tracker.forgetRecords(tracker.getAll().filter(a => !a.live))
+  const restart = new ActivityTracker()
+  restart.restoreFromCache([], tracker.getDismissed())
+  assert.equal(restart.applyEvent(old).applied, false)
+  assert.ok(restart.applyEvent({ ...old, receivedAt: 250 }).applied)
+})

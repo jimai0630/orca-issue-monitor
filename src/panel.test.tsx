@@ -944,16 +944,14 @@ test('searching 70 issues makes all 210 sessions reachable within the panel node
   const seen = new Set<string>()
   for (let i = 0; i < 70; i++) {
     assert.deepEqual(panel.errors, [])
-    for (const issue of snap.issues) {
-      for (const a of issue.agents) {
-        if (panel.find({ testId: a.sessionKey })) seen.add(a.sessionKey)
-      }
+    for (const row of panel.findAll({ type: 'ListItem' })) {
+      if (row.key?.startsWith('session:')) seen.add(row.key)
     }
     const next = panel.find({ testId: 'next:active' })
     if (!next || next.props.disabled) break
     await panel.press(next)
   }
-  assert.equal(seen.size, 210)
+  assert.deepEqual([...seen].sort(), snap.issues.flatMap(i => i.agents.map(a => a.sessionKey)).sort())
   await panel.type(search, '', { replace: true })
   assert.ok(panel.find({ testId: 'title:issue-0' }))
   assert.equal(panel.findAll({ type: 'Image' }).length, 0)
