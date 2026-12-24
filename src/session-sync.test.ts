@@ -146,3 +146,19 @@ test('coalesces repeated status and cache writes but publishes a new blocker imm
     assert.equal(cached.attentionIssueCount, 3)
   } finally { await worker.deactivate() }
 })
+
+test('a local CLI identity alias needs a unique matching path and execution host', () => {
+  const original = worktrees.find(w => w.id === beta)!
+  const local = { ...original, id: 'cli-id', identity: { key: 'stable', executionHostId: 'local' } }
+  const source = {
+    hostWorkspaces: workspaces.map(w => w.id === beta ? { ...w, id: 'identity:stable' } : w),
+    cliStatus: 'partial' as const, omittedHosts: ['offline-remote']
+  }
+  const verified = (items: typeof local[]) => buildSnapshot({}, { ...source, cliWorktrees: items })
+    .sourceHealth.verifiedLocalWorkspaces
+  assert.deepEqual(verified([local]), ['identity:stable'])
+  assert.deepEqual(verified([local, { ...local, id: 'cli-duplicate' }]), [])
+  assert.deepEqual(verified([{ ...local, path: '/synthetic/different' }]), [])
+  assert.deepEqual(verified([{ ...local, identity: { key: 'stable', executionHostId: 'remote' } }]), [])
+  assert.deepEqual(verified([{ ...local, identity: { key: 'other', executionHostId: 'local' } }]), [])
+})

@@ -130,14 +130,22 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
 
   const cliById = new Map<string, CliWorktreeRecord>()
   const cliByHostPath = new Map<string, CliWorktreeRecord>()
+  const ambiguousIds = new Set<string>()
+  const ambiguousPaths = new Set<string>()
   if (input.cliWorktrees) {
     for (const wt of input.cliWorktrees) {
-      cliById.set(wt.id, wt)
+      const ids = new Set([wt.id])
       if (wt.identity?.key) {
-        cliById.set(`identity:${wt.identity.key}`, wt)
-        cliById.set(wt.identity.key, wt)
+        ids.add(`identity:${wt.identity.key}`)
+        ids.add(wt.identity.key)
       }
-      cliByHostPath.set(`${wt.hostId ?? 'local'}::${wt.path}`, wt)
+      for (const id of ids) {
+        if (cliById.has(id)) ambiguousIds.add(id)
+        cliById.set(id, wt)
+      }
+      const path = `${wt.hostId ?? 'local'}::${wt.path}`
+      if (cliByHostPath.has(path)) ambiguousPaths.add(path)
+      cliByHostPath.set(path, wt)
     }
   }
   const omittedHostSet = new Set(input.omittedHosts)
@@ -237,8 +245,9 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
         // Only a unique, current, direct local binding can survive an unrelated host omission.
         if (input.cliStatus === 'partial' && !input.cliTruncated && omittedHostSet.size &&
             !omittedHostSet.has('local') && ws.hostId === 'local' && cliMatch.hostId === 'local' &&
-            cliMatch.id === ws.id && cliMatch.path === ws.path &&
-            input.cliWorktrees?.filter(w => w.id === ws.id).length === 1) {
+            (cliMatch.identity?.executionHostId ?? 'local') === 'local' &&
+            cliById.get(ws.id) === cliMatch && !ambiguousIds.has(ws.id) &&
+            cliMatch.path === ws.path && !ambiguousPaths.has(`local::${ws.path}`)) {
           verifiedLocalWorkspaces.push(ws.id)
         }
         const wtSummary: WorktreeSummary = {
