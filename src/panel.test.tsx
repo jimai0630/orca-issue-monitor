@@ -531,7 +531,8 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     await panel.post('issues.updated', { ...snap, issues: [{ ...idle, agents: [reused] }] })
     assert.equal(panel.find({ testId: agent.sessionKey }), null)
     await panel.toggle({ label: 'Stale (1)' })
-    await panel.press({ testId: agent.sessionKey, text: /Custom.*Codex Sync.*Stale/ })
+    assert.ok(panel.find({ testId: 'menu:' + agent.sessionKey, label: /Stale.*Custom.*Codex Sync/ }))
+    await panel.press({ testId: agent.sessionKey, text: /Custom.*Codex Sync/ })
     assert.equal(navCalls.length, 1)
     assert.ok(panel.find({ type: 'Text', text: /pane now belongs to another session/ }))
     assert.ok(panel.find({ role: 'button', text: 'Remove record' }))
@@ -870,4 +871,22 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
   })
+})
+
+test('repeated historical labels show distinct tasks and last-seen time', async () => {
+  const snap = agentMenuSnapshot()
+  const old = snap.issues[0].agents.filter(a => a.stale)
+  old.forEach((a, i) => { a.title = 'Codex'; a.agentKind = 'codex'; a.taskTitle = 'Review ' + i })
+  snap.sourceHealth.cli = 'partial'
+  snap.sourceHealth.omittedHosts = ['remote']
+  panel = await mount(panelModule, { locale: 'zh-CN', theme: 'dark',
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
+  await panel.toggle({ label: '过期 (2)' })
+  for (const [i, a] of old.entries()) {
+    assert.ok(panel.find({ testId: a.sessionKey, text: new RegExp('Review ' + i) }))
+    assert.ok(panel.find({ testId: 'menu:' + a.sessionKey, label: /过期/ }))
+  }
+  assert.ok(panel.findAll({ type: 'RelativeTime' }).length >= 3)
+  assert.ok(panel.find({ text: /1 个主机未返回/ }))
+  assert.equal(panel.find({ type: 'Badge', text: '过期' }), null)
 })

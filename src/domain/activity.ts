@@ -154,6 +154,45 @@ export class ActivityTracker {
     }
   }
 
+  // A terminal handle or title alone is never enough to merge two histories.
+  private adoptAnonymousTurn(key: string, workspaceId: string | null, terminalId: string | null,
+    state: HostAgentListItem['state'], startedAt: number, kind?: string | null) {
+    if (!workspaceId || !terminalId || !key.startsWith('session:') || !(startedAt > 0) ||
+        this.sessions.has(key)) return
+    const oldKey = buildSessionKey({ workspaceId, terminalId })
+    const old = this.sessions.get(oldKey)
+    if (!old?.live || old.stale || old.paneReused || old.sessionId || old.rawState !== state ||
+        this.terminalOccupants.get(terminalId) !== oldKey || old.stateStartedAt !== startedAt ||
+        (kind && old.agentKind && kind !== old.agentKind)) return
+    this.release(old)
+    this.sessions.delete(oldKey)
+    this.sessions.set(key, { ...old, sessionKey: key, sessionId: key.slice('session:'.length) })
+    this.terminalOccupants.set(terminalId, key)
+    if (old.paneKey) this.paneOccupants.set(old.paneKey, key)
+  }
+
+  needsMetadata(key: string): boolean {
+    const a = this.sessions.get(key)
+    return !!a?.live && !a.agentKind && !!a.sessionId && !!a.terminalId && !!a.workspaceId
+  }
+
+  // This lookup is advisory. Never use it to expire, move or change a turn.
+  enrichAgents(workspaceId: string, rows: readonly HostAgentListItem[]) {
+    let changed = false
+    for (const row of rows) {
+      if (!row.agent || !row.sessionId || !row.terminalId) continue
+      const key = buildSessionKey(row)
+      const a = this.sessions.get(key)
+      if (!a || !this.needsMetadata(key) || a.stale || a.workspaceId !== workspaceId ||
+          a.terminalId !== row.terminalId ||
+          rows.some(r => r !== row && (r.sessionId === row.sessionId || r.terminalId === row.terminalId))) continue
+      this.sessions.set(key, { ...a, agentKind: row.agent, title: a.title ?? row.title,
+        taskTitle: a.taskTitle ?? row.task?.title ?? null })
+      changed = true
+    }
+    return changed
+  }
+
   applyEvent(event: RawAgentStatusEvent): EventApplyResult {
     const workspaceId = event.workspaceListId ?? event.workspaceId ?? null
     const sessionId =
@@ -181,6 +220,9 @@ export class ActivityTracker {
       return { applied: false, reason: 'duplicate', sessionKey, paneReusedSessionKey: null }
     }
 
+    if (event.mainAgent) {
+      this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, effectiveState, stateStartedAt)
+    }
     const existing = this.sessions.get(sessionKey)
     if (existing) {
       if (
@@ -289,6 +331,7 @@ export class ActivityTracker {
       const sessionKey = buildSessionKey({ sessionId, workspaceId, terminalId })
       seenKeys.add(sessionKey)
       if (this.dismissedTurn(sessionKey, workspaceId, item.stateStartedAt)) continue
+      this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, item.state, item.stateStartedAt, item.agent)
       const existing = this.sessions.get(sessionKey)
       if (existing?.live && (existing.lastObservedAt > observedAt ||
           item.stateStartedAt < (existing.stateStartedAt ?? 0))) {

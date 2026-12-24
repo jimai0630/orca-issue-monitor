@@ -28,7 +28,7 @@ export async function runAgentAction(
   const issue = snapshot.issues.find((i) => i.canonicalKey === request.issueKey)
   if (!issue || !stillCurrent()) return 'changed'
   const locate = request.action === 'locate-to-close'
-  if (!hasCompleteHost(snapshot) || issue.stale || (!locate && !canCleanRecords(snapshot))) {
+  if (!hasCompleteHost(snapshot) || issue.stale) {
     return 'incomplete'
   }
   const { host, api } = orca
@@ -50,10 +50,20 @@ export async function runAgentAction(
   }
 
   const agents = [...targets.values()]
+  if (!locate && !canCleanRecords(snapshot, issue, agents)) return 'incomplete'
   try {
     const ws = await host.call('workspace.list')
     if (ws.truncated || [...workspaces].some((id) => !ws.workspaces.some((w) => w.id === id))) {
       return 'incomplete'
+    }
+    if (!locate && snapshot.sourceHealth.cli === 'partial') {
+      for (const id of workspaces) {
+        const matched = ws.workspaces.filter(w => w.id === id)
+        const tree = issue.worktrees.find(w => w.workspaceId === id)
+        if (matched.length !== 1 || matched[0].hostId !== 'local' || matched[0].path !== tree?.path) {
+          return 'incomplete'
+        }
+      }
     }
     const first = agents[0]
     if (locate) {

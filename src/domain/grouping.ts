@@ -141,6 +141,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     }
   }
   const omittedHostSet = new Set(input.omittedHosts)
+  const verifiedLocalWorkspaces: string[] = []
 
   const isHostComplete = input.hostStatus === 'ok' && !input.hostTruncated
   const isCliComplete =
@@ -233,6 +234,13 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     if (cliMatch) {
       const extracted = extractWorktreeIssueLinks(cliMatch)
       if (extracted.issues.length > 0) {
+        // Only a unique, current, direct local binding can survive an unrelated host omission.
+        if (input.cliStatus === 'partial' && !input.cliTruncated && omittedHostSet.size &&
+            !omittedHostSet.has('local') && ws.hostId === 'local' && cliMatch.hostId === 'local' &&
+            cliMatch.id === ws.id && cliMatch.path === ws.path &&
+            input.cliWorktrees?.filter(w => w.id === ws.id).length === 1) {
+          verifiedLocalWorkspaces.push(ws.id)
+        }
         const wtSummary: WorktreeSummary = {
           workspaceId: ws.id,
           kind: ws.kind,
@@ -527,6 +535,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     hostTruncated: input.hostTruncated,
     cliTruncated: input.cliTruncated,
     omittedHosts: [...input.omittedHosts],
+    verifiedLocalWorkspaces,
     lastHostSyncAt: input.lastHostSyncAt,
     lastCliSyncAt: input.lastCliSyncAt,
     lastWorkflowSyncAt: input.lastWorkflowSyncAt ?? null,

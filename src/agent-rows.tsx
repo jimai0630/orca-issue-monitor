@@ -33,7 +33,8 @@ export function reconcileAgentMenu(snapshot: MonitorSnapshot) {
     issue.agents.some((a) => a.sessionKey === ref.sessionKey && agentTarget(a).revision === ref.revision)
   )) {
     set(selection, null)
-  } else if (!canCleanRecords(snapshot) || issue.stale) {
+  } else if (!canCleanRecords(snapshot, issue, issue.agents.filter(a =>
+    current.targets.some(ref => ref.sessionKey === a.sessionKey)))) {
     if (current.step === 'clean-stale') set(selection, null)
     if (current.step === 'remove') set(selection, { ...current, step: 'menu' })
   }
@@ -82,8 +83,9 @@ function categoryIcon(agent: AgentRecord): IconName {
   return providerName(agent) ? 'agent' : 'info'
 }
 
-export function renderAgentIdentity(agent: AgentRecord, m: Messages, snap: MonitorSnapshot, issue?: IssueGroup) {
-  const { prefix, title } = identity(agent, m, issue)
+export function renderAgentIdentity(agent: AgentRecord, m: Messages, snap: MonitorSnapshot, issue?: IssueGroup, suffix = '') {
+  const { prefix, title: baseTitle } = identity(agent, m, issue)
+  const title = baseTitle + suffix
   const native = categoryIcon(agent)
   const art = native === 'agent' ? productArtwork(agent.agentKind, env.theme.colorScheme, snap.agentArtwork) : undefined
   return {
@@ -168,8 +170,11 @@ export function renderAgentRows(
   const active = issue.agents.filter((a) => !isStale(a))
   const old = issue.agents.filter(isStale)
   const hostReady = hasCompleteHost(snap) && !issue.stale
-  const complete = canCleanRecords(snap) && !issue.stale
-  const canBatch = complete && old.length > 1 &&
+  const completeGroup = canCleanRecords(snap, issue, old)
+  const health = snap.sourceHealth
+  const reason = health.cliTruncated || health.hostTruncated ? m.agent.truncated :
+    health.omittedHosts.length ? m.agent.omitted(health.omittedHosts.length) : ''
+  const canBatch = completeGroup && old.length > 1 &&
     old.every((agent) => isRemovable(agent) && (!view.matches || view.matches.has(agent.sessionKey)))
   const selected = read(selection)
   const choice = selected?.issueKey === issue.canonicalKey ? selected : null
@@ -185,8 +190,30 @@ export function renderAgentRows(
     )
   }
 
+  const similar = new Map<string, AgentRecord[]>()
+  const nameKey = (a: AgentRecord) => {
+    const { prefix, title } = identity(a, m, issue)
+    return JSON.stringify([isStale(a), prefix + title])
+  }
+  for (const a of issue.agents) {
+    const key = nameKey(a)
+    if (!similar.has(key)) similar.set(key, [])
+    similar.get(key)!.push(a)
+  }
+  function suffix(a: AgentRecord) {
+    const group = similar.get(nameKey(a))!
+    if (group.length < 2) return ''
+    const tree = (item: AgentRecord) => issue.worktrees.find(w => w.workspaceId === item.workspaceId)?.name
+    for (const field of [(item: AgentRecord) => item.taskTitle, tree]) {
+      const value = field(a)
+      if (value && group.filter(item => field(item) === value).length === 1) return ' · ' + value
+    }
+    return ' · ' + (group.indexOf(a) + 1)
+  }
+
   function row(agent: AgentRecord) {
-    const { icon, label, name } = renderAgentIdentity(agent, m, snap, issue)
+    const complete = canCleanRecords(snap, issue, [agent])
+    const { icon, label, name } = renderAgentIdentity(agent, m, snap, issue, suffix(agent))
     const stale = isStale(agent)
     const waiting = agent.activityState === 'waiting' || agent.activityState === 'blocked'
     const ended = isEndedTurn(agent)
@@ -204,25 +231,28 @@ export function renderAgentRows(
       waiting || agent.activityState === 'unknown' ? 'warning' :
       agent.activityState === 'working' ? 'accent' : 'neutral'
     const status = stale ? m.agent.stale : m.activityNames[agent.activityState]
-    const menuLabel = m.agent.more + ' · ' + name
+    const menuLabel = m.agent.more + ' · ' + (stale ? m.agent.stale + ' · ' : '') + name
+    const hint = Array.from([name, agent.title && !name.includes(agent.title) ? agent.title : null]
+      .filter(Boolean).join(' · ')).slice(0, 245).join('')
     return (
       <Stack key={agent.sessionKey} gap="xs">
         <Box direction="row" align="center" gap="none" radius="sm"
           border={view.matches?.has(agent.sessionKey) ? 'accent' : undefined}>
           <Box grow minWidth={0}>
-            <List label={name}>
+            <List label={stale ? m.agent.stale + ' · ' + name : name}>
               <ListItem key={agent.sessionKey} icon={icon} onPress={canJump ? jump : toggle}>
                 <Box direction="row" align="center" gap="xs">
                   {label}
                   <Box shrink={false}>
-                    {tone === 'neutral' ? <Text size="xs" muted>{status}</Text> : <Badge tone={tone}>{status}</Badge>}
+                    {stale ? <Text size="xs" muted><RelativeTime at={agent.lastObservedAt} format="short" /></Text> :
+                      tone === 'neutral' ? <Text size="xs" muted>{status}</Text> : <Badge tone={tone}>{status}</Badge>}
                   </Box>
                 </Box>
               </ListItem>
             </List>
           </Box>
           <IconButton key={'menu:' + agent.sessionKey} size="xs" icon="more" variant="ghost"
-            label={menuLabel} tooltip={menuLabel} disabled={pending} onPress={toggle} />
+            label={menuLabel} tooltip={hint} disabled={pending} onPress={toggle} />
         </Box>
         {open && choice ? (
           choice.step === 'remove' && canRemove ? renderRemoval(choice, m, issue) : (
@@ -234,7 +264,7 @@ export function renderAgentRows(
               {choice.step === 'detail' ? renderDetails(issue, agent, m) : null}
               {canLocate ? <Text size="xs">{m.agent.manualOnly}</Text> : null}
               {isRemovable(agent) && !complete ? (
-                <Text size="xs" muted>{agent.paneReused ? m.agent.refreshFromTop : m.agent.cleanupPaused}</Text>
+                <Text size="xs" muted>{reason}{agent.paneReused ? m.agent.refreshFromTop : m.agent.cleanupPaused}</Text>
               ) : null}
               <Row gap="xs" wrap>
                 {canLocate ? (
@@ -285,7 +315,7 @@ export function renderAgentRows(
                   <Button size="xs" variant="outline" disabled={pending}
                     onPress={() => choose(issue, old, 'clean-stale')}>{m.agent.clear}</Button>
                 ) : null}
-              {!complete && !choice ? <Text size="xs" muted>{m.agent.cleanupPaused}</Text> : null}
+              {!completeGroup && !choice ? <Text size="xs" muted>{reason}{m.agent.cleanupPaused}</Text> : null}
             </Stack>
           ) : null}
         </Collapsible>

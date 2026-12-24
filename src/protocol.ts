@@ -321,6 +321,7 @@ export interface SourceHealth {
   hostTruncated: boolean
   cliTruncated: boolean
   omittedHosts: string[]
+  verifiedLocalWorkspaces?: string[]
   lastHostSyncAt: number | null
   lastCliSyncAt: number | null
   lastWorkflowSyncAt: number | null

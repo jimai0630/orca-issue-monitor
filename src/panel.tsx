@@ -110,7 +110,12 @@ function sourceNotices(snap: MonitorSnapshot, m: Messages) {
     host === 'partial' || cli === 'partial' ||
     health.hostTruncated || health.cliTruncated || health.omittedHosts.length > 0
   ) {
-    notices.push({ status: 'partial', title: m.degradedPartialTitle, body: m.degradedPartialBody })
+    const body = [
+      health.omittedHosts.length ? m.agent.omitted(health.omittedHosts.length) : '',
+      health.hostTruncated || health.cliTruncated ? m.agent.truncated : '',
+      m.degradedPartialBody
+    ].filter(Boolean).join(' ')
+    notices.push({ status: 'partial', title: m.degradedPartialTitle, body })
   }
   if (workflowFeed !== 'disabled' && workflowFeed !== 'ok') {
     notices.push({

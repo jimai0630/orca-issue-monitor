@@ -146,6 +146,7 @@ export class IssueMonitorWorkerController {
   private ghPath = ''
   private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
   // Tickets distinguish overlapping requests even when the host clock hasn't advanced.
+  private readonly metadataTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly agentQueries = new Map<string, symbol>()
 
   private beginAgentQuery(workspaceId: string) {
@@ -239,7 +240,10 @@ export class IssueMonitorWorkerController {
         const result = this.tracker.applyEvent(payload)
         if (!result.applied) return
         const id = payload.workspaceListId ?? payload.workspaceId
-        if (id) this.agentQueries.delete(id)
+        if (id) {
+          this.agentQueries.delete(id)
+          if (this.tracker.needsMetadata(result.sessionKey)) this.queueMetadata(id)
+        }
         const next = this.rebuildSnapshotFromState()
         await this.publishSnapshot(next, true)
       }),
@@ -250,6 +254,8 @@ export class IssueMonitorWorkerController {
         const removedId = payload.workspaceListId ?? payload.workspaceId
         if (removedId) {
           this.agentQueries.delete(removedId)
+          clearTimeout(this.metadataTimers.get(removedId))
+          this.metadataTimers.delete(removedId)
           this.tracker.markWorkspaceRemoved(removedId)
         }
         await this.refresh('workspace.removed')
@@ -267,8 +273,29 @@ export class IssueMonitorWorkerController {
     await this.refresh('activation')
   }
 
+  private queueMetadata(workspaceId: string) {
+    if (this.orca.api.minor < 10 || !this.orca.host.has('agents.list') ||
+        this.metadataTimers.has(workspaceId)) return
+    const timer = setTimeout(async () => {
+      try {
+        const { agents } = await this.orca.host.call('agents.list', { workspaceId })
+        if (this.disposed || this.metadataTimers.get(workspaceId) !== timer) return
+        if (this.tracker.enrichAgents(workspaceId, agents)) {
+          await this.publishSnapshot(this.rebuildSnapshotFromState(), true)
+        }
+      } catch {
+        // An unavailable enrichment must not delay status or change discovery health.
+      } finally {
+        if (this.metadataTimers.get(workspaceId) === timer) this.metadataTimers.delete(workspaceId)
+      }
+    }, 60)
+    this.metadataTimers.set(workspaceId, timer)
+  }
+
   dispose(): void {
     this.disposed = true
+    for (const timer of this.metadataTimers.values()) clearTimeout(timer)
+    this.metadataTimers.clear()
     if (this.watchDebounceTimer !== null) {
       clearTimeout(this.watchDebounceTimer)
       this.watchDebounceTimer = null

@@ -224,3 +224,16 @@ describe('Concurrent session discovery', () => {
     assert.equal(tracker.getAll()[0].rawState, 'blocked')
   })
 })
+
+test('only a proven continuation of the same anonymous turn can acquire a session ID', () => {
+  const anonymous = { terminalId: 't', title: 'Example', agent: 'codex',
+    state: 'working' as const, stateStartedAt: 100 }
+  for (const start of [100, 120]) {
+    const tracker = new ActivityTracker()
+    tracker.reconcileWorkspaceAgents('w', [anonymous], 110, true)
+    tracker.applyEvent({ workspaceId: 'w', terminalId: 't', sessionId: 'A', receivedAt: 130,
+      paneKey: 'p', state: 'working', mainAgent: { state: 'working', stateStartedAt: start } })
+    assert.equal(tracker.getAll().length, start === 100 ? 1 : 2)
+    assert.equal(tracker.getAll()[0].agentKind, start === 100 ? 'codex' : null)
+  }
+})

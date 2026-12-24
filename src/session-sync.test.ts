@@ -103,3 +103,27 @@ test('an in-flight empty list cannot expire an event even in the same clock tick
     await worker.deactivate()
   }
 })
+
+test('a burst of new sessions fetches missing artwork metadata once for that worktree', async () => {
+  const { worker, host } = await start()
+  const before = host.callsOf('agents.list').length
+  const rows = [0, 1].map(i => ({
+    ...agents[beta][0], agent: 'claude', sessionId: 'new-' + i, terminalId: 'new-term-' + i,
+    state: 'working' as const, stateStartedAt: base
+  }))
+  host.respond('agents.list', { agents: rows })
+  try {
+    for (const row of rows) {
+      await worker.emit('agent.status.changed', {
+        workspaceId: beta, paneKey: row.terminalId, terminalId: row.terminalId, sessionId: row.sessionId,
+        state: 'blocked', receivedAt: base + 100
+      })
+    }
+    await new Promise(resolve => setTimeout(resolve, 160))
+    const snapshot = await worker.request('issues.snapshot')
+    const current = snapshot.issues.find(i => i.repo === 'beta')!.agents
+    assert.deepEqual(host.callsOf('agents.list').slice(before), [{ workspaceId: beta }])
+    assert.equal(current.filter(a => a.agentKind === 'claude' && a.activityState === 'blocked').length, 2)
+    assert.ok(current.some(a => a.sessionId === 'sess-beta-42' && a.live))
+  } finally { await worker.deactivate() }
+})

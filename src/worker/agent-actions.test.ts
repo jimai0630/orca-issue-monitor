@@ -24,7 +24,7 @@ function request(issue: IssueGroup, action: AgentActionRequest['action']): Agent
 async function setup(rows: HostAgentListItem[] = [beta]) {
   let runtime!: OrcaWorkerApi
   const state = {
-    rows, partial: false, unavailable: false, truncated: false,
+    rows, partial: false, omittedHosts: [] as string[], unavailable: false, truncated: false,
     terminals: [{ id: beta.terminalId! }]
   }
   const host = mockHost({
@@ -48,9 +48,9 @@ async function setup(rows: HostAgentListItem[] = [beta]) {
       return activateWithOptions(orca, {
         now: () => SYNTHETIC_BASE_TIME,
         cliDiscoverer: async () => ({
-          status: state.partial ? 'partial' : 'ok',
+          status: state.partial || state.omittedHosts.length ? 'partial' : 'ok',
           worktrees: SYNTHETIC_CLI_WORKTREES, truncated: state.partial,
-          omittedHosts: [], reason: null, observedAt: SYNTHETIC_BASE_TIME
+          omittedHosts: state.omittedHosts, reason: null, observedAt: SYNTHETIC_BASE_TIME
         })
       })
     },
@@ -249,4 +249,18 @@ describe('Agent actions against a synthetic host', () => {
       await worker.deactivate()
     }
   })
+})
+
+test('an omitted remote host does not prevent rechecking an explicitly matched local tree', async () => {
+  const { worker, state, issue, host, noDestructiveCalls } = await setup()
+  try {
+    state.omittedHosts = ['offline-remote']
+    const req = request(await issue(true), 'remove')
+    host.respond('workspace.list', { workspaces: SYNTHETIC_HOST_WORKSPACES.map(w =>
+      w.id === workspace ? { ...w, hostId: 'offline-remote' } : w), truncated: false })
+    assert.equal(await worker.request('issues.agentAction', req), 'incomplete')
+    host.respond('workspace.list', { workspaces: SYNTHETIC_HOST_WORKSPACES, truncated: false })
+    assert.equal(await worker.request('issues.agentAction', req), 'removed')
+    noDestructiveCalls()
+  } finally { await worker.deactivate() }
 })

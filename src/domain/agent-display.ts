@@ -88,9 +88,12 @@ export function isRemovable(agent: AgentRecord): boolean {
   return !agent.live && (!!agent.sessionId?.trim() || agent.paneReused)
 }
 
-export function canCleanRecords(snapshot: MonitorSnapshot): boolean {
+export function canCleanRecords(snapshot: MonitorSnapshot, issue: IssueGroup, targets: readonly AgentRecord[]): boolean {
   const health = snapshot.sourceHealth
-  return hasCompleteHost(snapshot) &&
-    (health.cli === 'ok' || health.cli === 'disabled') &&
-    !health.cliTruncated && health.omittedHosts.length === 0
+  if (!hasCompleteHost(snapshot) || issue.stale || health.cliTruncated || !targets.length) return false
+  if (health.cli === 'ok' || health.cli === 'disabled') return health.omittedHosts.length === 0
+  return health.cli === 'partial' && health.omittedHosts.length > 0 &&
+    !health.omittedHosts.includes('local') && targets.every(a =>
+      !!a.workspaceId && health.verifiedLocalWorkspaces?.includes(a.workspaceId) &&
+      issue.worktrees.some(w => w.workspaceId === a.workspaceId && w.hostId === 'local' && !w.stale))
 }
