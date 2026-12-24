@@ -925,3 +925,56 @@ test('search exposes the second unassigned agent without changing issue counts',
   assert.equal(panel.find({ type: 'EmptyState', label: 'No matching issues' }), null)
   assert.deepEqual(panel.errors, [])
 })
+
+test('searching 70 issues makes all 210 sessions reachable within the panel node budget', async () => {
+  const snap = agentMenuSnapshot()
+  const base = snap.issues[0]
+  const sample = base.agents.find(a => a.agentKind === 'codex')!
+  snap.agentArtwork = ['codex-dark']
+  snap.issues = Array.from({ length: 70 }, (_, i) => ({
+    ...base, canonicalKey: 'issue-' + i, number: i + 1, completed: false, needsAttention: false,
+    primaryActivity: 'idle', counts: { waiting: 0, working: 0, blocked: 0, idle: 3, unknown: 0 },
+    agents: [0, 1, 2].map(j => ({ ...sample, title: 'Codex', activityState: 'idle' as const,
+      rawState: 'done' as const, sessionKey: 'session:' + i + '-' + j }))
+  }))
+  panel = await mount(panelModule, { locale: 'en-US', theme: 'dark',
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
+  const search = { label: 'Search issues' }
+  await panel.type(search, 'Codex')
+  const seen = new Set<string>()
+  for (let i = 0; i < 70; i++) {
+    assert.deepEqual(panel.errors, [])
+    for (const issue of snap.issues) {
+      for (const a of issue.agents) {
+        if (panel.find({ testId: a.sessionKey })) seen.add(a.sessionKey)
+      }
+    }
+    const next = panel.find({ testId: 'next:active' })
+    if (!next || next.props.disabled) break
+    await panel.press(next)
+  }
+  assert.equal(seen.size, 210)
+  await panel.type(search, '', { replace: true })
+  assert.ok(panel.find({ testId: 'title:issue-0' }))
+  assert.equal(panel.findAll({ type: 'Image' }).length, 0)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('a long history is paged and never offers removal of hidden rows', async () => {
+  const snap = agentMenuSnapshot()
+  const issue = snap.issues[0]
+  const old = issue.agents.find(a => a.stale)!
+  issue.agents = Array.from({ length: 45 }, (_, i) => ({
+    ...old, title: 'History ' + i, sessionKey: 'session:history-' + i, sessionId: 'history-' + i
+  }))
+  panel = await mount(panelModule, { locale: 'en-US', theme: 'light',
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
+  await panel.type({ label: 'Search issues' }, 'is:stale')
+  assert.ok(panel.find({ text: '45 matching sessions' }))
+  assert.equal(panel.find({ testId: 'session:history-44' }), null)
+  assert.equal(panel.find({ text: 'Clear stale records' }), null)
+  await panel.press({ testId: 'next:stale:' + issue.canonicalKey })
+  assert.equal(panel.find({ testId: 'session:history-0' }), null)
+  assert.equal(panel.find({ text: 'Clear stale records' }), null)
+  assert.deepEqual(panel.errors, [])
+})

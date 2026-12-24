@@ -127,3 +127,22 @@ test('a burst of new sessions fetches missing artwork metadata once for that wor
     assert.ok(current.some(a => a.sessionId === 'sess-beta-42' && a.live))
   } finally { await worker.deactivate() }
 })
+
+test('coalesces repeated status and cache writes but publishes a new blocker immediately', async () => {
+  const { worker, host } = await start()
+  const before = [worker.posts.length, host.callsOf('statusBar.update').length, host.callsOf('storage.set').length]
+  const event = { workspaceId: beta, sessionId: 'sess-beta-42', terminalId: 'term-beta-42', paneKey: 'p' }
+  try {
+    for (let i = 0; i < 20; i++) {
+      await worker.emit('agent.status.changed', { ...event, state: 'working', receivedAt: base + i })
+    }
+    await worker.emit('agent.status.changed', { ...event, state: 'blocked', receivedAt: base + 20 })
+    assert.equal((worker.posts.at(-1)?.payload as { attentionIssueCount: number }).attentionIssueCount, 3)
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.ok(worker.posts.length - before[0] <= 4)
+    assert.ok(host.callsOf('statusBar.update').length - before[1] <= 2)
+    assert.ok(host.callsOf('storage.set').length - before[2] <= 6)
+    const cached = host.data().storage['issueMonitor.snapshot.v1'] as { attentionIssueCount: number }
+    assert.equal(cached.attentionIssueCount, 3)
+  } finally { await worker.deactivate() }
+})

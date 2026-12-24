@@ -2,6 +2,7 @@ import {
   atom, Badge, Box, Button, Collapsible, env, IconButton, Image, List, ListItem, plugin,
   read, RelativeTime, Row, set, Stack, Text, type IconName, type Tone
 } from 'orca'
+import { pageOf } from './pagination'
 import { artworkDirectory, productArtwork } from './domain/agent-artwork'
 import {
   agentTarget, canCleanRecords, compactAgentName, hasCompleteHost, hasLiveIdentity,
@@ -171,12 +172,15 @@ export function renderAgentRows(
   const visible = view.onlyMatches ? issue.agents.filter(a => view.matches?.has(a.sessionKey)) : issue.agents
   const active = visible.filter(a => !isStale(a))
   const old = visible.filter(isStale)
+  const livePage = pageOf('live:' + issue.canonicalKey, active, 12, m, dismissAgentMenu)
+  const stalePage = pageOf('stale:' + issue.canonicalKey, old, 12, m, dismissAgentMenu)
   const hostReady = hasCompleteHost(snap) && !issue.stale
   const completeGroup = canCleanRecords(snap, issue, old)
   const health = snap.sourceHealth
   const reason = health.cliTruncated || health.hostTruncated ? m.agent.truncated :
     health.omittedHosts.length ? m.agent.omitted(health.omittedHosts.length) : ''
-  const canBatch = completeGroup && old.length > 1 && old.length === issue.agents.filter(isStale).length &&
+  const canBatch = completeGroup && old.length > 1 && !stalePage.controls &&
+    old.length === issue.agents.filter(isStale).length &&
     old.every((agent) => isRemovable(agent) && (!view.matches || view.matches.has(agent.sessionKey)))
   const selected = read(selection)
   const choice = selected?.issueKey === issue.canonicalKey ? selected : null
@@ -305,13 +309,15 @@ export function renderAgentRows(
       {view.matches?.size ? (
         <Text size="xs" tone="accent" weight="medium">{m.agent.matches(view.matches.size)}</Text>
       ) : null}
-      {active.map(row)}
+      {livePage.items.map(row)}
+      {livePage.controls}
       {old.length > 0 ? (
         <Collapsible title={`${m.agent.stale} (${old.length})`}
           open={view.staleView.open} onChange={view.staleView.onChange}>
           {view.staleView.open ? (
             <Stack gap="xs">
-              {old.map(row)}
+              {stalePage.items.map(row)}
+              {stalePage.controls}
               {canBatch && choice?.step === 'clean-stale' ? renderRemoval(choice, m, issue) :
                 canBatch && !choice ? (
                   <Button size="xs" variant="outline" disabled={pending}

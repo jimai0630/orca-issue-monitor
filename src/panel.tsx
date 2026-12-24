@@ -31,6 +31,7 @@ import {
 } from 'orca'
 import { agentMatchesSearch, isStale } from './domain/agent-display'
 import { dismissAgentMenu, reconcileAgentMenu, renderAgentIdentity, renderAgentRows } from './agent-rows'
+import { pageOf, resetPages } from './pagination'
 import { selectVisibleIssues } from './domain/grouping'
 import { getMessages, resolveLocale, type Messages } from './i18n'
 import type {
@@ -163,6 +164,7 @@ function issueAccent(issue: IssueGroup): Tone | undefined {
 
 function setSearch(value: string): void {
   if (value.trim().toLowerCase() !== read(searchAtom).trim().toLowerCase()) {
+    resetPages()
     set(searchDisclosureAtom, {})
     dismissAgentMenu()
   }
@@ -275,14 +277,19 @@ function renderRepositoryGroups(
   m: Messages,
   matches: Map<string, Set<string>>
 ) {
+  const section = issues[0]?.completed ? 'completed' : 'active'
+  const batch = pageOf(section, issues, 86, m, dismissAgentMenu, issue =>
+    3 + Math.min(24, issue.agents.length) + (issue.workflow ? 14 : 0))
   const groups = new Map<string, IssueGroup[]>()
-  for (const issue of issues) {
+  const totals = new Map<string, number>()
+  for (const issue of issues) totals.set(issue.repoFullName, (totals.get(issue.repoFullName) ?? 0) + 1)
+  for (const issue of batch.items) {
     const group = groups.get(issue.repoFullName)
     if (group) group.push(issue)
     else groups.set(issue.repoFullName, [issue])
   }
 
-  return Array.from(groups, ([repo, items]) => {
+  const cards = Array.from(groups, ([repo, items]) => {
     // The completed section can contain the same repository as the active list.
     const key = items[0].completed ? `completed:${repo}` : repo
     const repoView = disclosure('repo:' + key, true)
@@ -292,7 +299,7 @@ function renderRepositoryGroups(
           <ListItem key={`repo:${key}`} icon={repoView.open ? 'collapse' : 'expand'} onPress={repoView.toggle}>
             <Row justify="between" align="center" gap="xs">
               <Text size="xs" weight="medium" truncate>{repo}</Text>
-              <Text size="xs" muted>{items.length}</Text>
+              <Text size="xs" muted>{totals.get(repo)}</Text>
             </Row>
           </ListItem>
         </List>
@@ -304,6 +311,7 @@ function renderRepositoryGroups(
       </Stack>
     )
   })
+  return <Stack gap="sm">{cards}{batch.controls}</Stack>
 }
 
 async function fetchSnapshot(force = false, localeOverride?: string): Promise<void> {
@@ -450,6 +458,14 @@ function renderIssueCard(issue: IssueGroup, matches: Set<string> | undefined, m:
   // Orca limits label props to 1 KiB. The title itself remains searchable in full.
   const titleHint = Array.from(`${issueLabel} ${displayTitle}`).slice(0, 245).join('')
   const wf = issue.workflow
+  const history = disclosure('history:' + issue.canonicalKey, false)
+  const historyPage = expanded && history.open && wf
+    ? pageOf('events:' + issue.canonicalKey, [
+        ...wf.activeEvents.map(event => ({ kind: 'active' as const, event })),
+        ...wf.supersededRuns.map(run => ({ kind: 'run' as const, run })),
+        ...wf.supersededEvents.map(event => ({ kind: 'past' as const, event }))
+      ], 10, m, dismissAgentMenu)
+    : null
   const pause = wf?.pause ?? null
   const cat = issueCategory(issue)
   const accentBarTone = issueAccent(issue)
@@ -667,47 +683,35 @@ function renderIssueCard(issue: IssueGroup, matches: Set<string> | undefined, m:
         {expanded && wf && (wf.activeEvents.length > 0 || wf.supersededEvents.length > 0) ? (
           <Collapsible
             title={m.stageHistoryTitle(wf.activeEvents.length, wf.supersededEvents.length)}
-            defaultOpen={false}
+            open={history.open} onChange={history.onChange}
           >
-            <Stack gap="xs">
-              <Text size="xs" weight="medium">
-                {m.activeRunHeading(wf.activeRunLabel ?? wf.activeRunId)}
-              </Text>
-              {wf.activeEvents.map((ev) => (
-                <Row key={ev.eventId} justify="between" align="center" gap="xs" wrap>
-                  <Text size="xs">
-                    {`${m.stageNames[ev.stage]} · ${m.revisionBadge(ev.revision)}${ev.summary ? ` — ${ev.summary}` : ''}`}
-                  </Text>
-                  <Text size="xs" muted>
-                    <RelativeTime at={ev.observedAt} format="short" />
-                  </Text>
-                </Row>
-              ))}
-
-              {wf.supersededRuns.length > 0 ? (
-                <Stack gap="xs">
-                  <Separator />
-                  {wf.supersededRuns.map((run) => (
-                    <Row key={run.runId} justify="between" align="center" gap="xs" wrap>
-                      <Text size="xs" muted>
-                        {m.supersededRunHeading(run.label ?? run.runId, run.supersededByRunId)}
-                      </Text>
-                      <Badge tone="neutral">{m.supersededBadge}</Badge>
-                    </Row>
-                  ))}
-                  {wf.supersededEvents.map((ev) => (
+            {historyPage ? (
+              <Stack gap="xs">
+                <Text size="xs" weight="medium">{m.activeRunHeading(wf.activeRunLabel ?? wf.activeRunId)}</Text>
+                {historyPage.items.map(item => {
+                  if (item.kind === 'run') {
+                    const { run } = item
+                    return (
+                      <Row key={'run:' + run.runId} justify="between" align="center" gap="xs" wrap>
+                        <Text size="xs" muted>{m.supersededRunHeading(run.label ?? run.runId, run.supersededByRunId)}</Text>
+                        <Badge tone="neutral">{m.supersededBadge}</Badge>
+                      </Row>
+                    )
+                  }
+                  const ev = item.event
+                  const prefix = item.kind === 'past' ? `[${m.supersededBadge}] ` : ''
+                  return (
                     <Row key={ev.eventId} justify="between" align="center" gap="xs" wrap>
-                      <Text size="xs" muted>
-                        {`[${m.supersededBadge}] ${m.stageNames[ev.stage]} · ${m.revisionBadge(ev.revision)}${ev.summary ? ` — ${ev.summary}` : ''}`}
+                      <Text size="xs" muted={item.kind === 'past'}>
+                        {`${prefix}${m.stageNames[ev.stage]} · ${m.revisionBadge(ev.revision)}${ev.summary ? ' — ' + ev.summary : ''}`}
                       </Text>
-                      <Text size="xs" muted>
-                        <RelativeTime at={ev.observedAt} format="short" />
-                      </Text>
+                      <Text size="xs" muted><RelativeTime at={ev.observedAt} format="short" /></Text>
                     </Row>
-                  ))}
-                </Stack>
-              ) : null}
-            </Stack>
+                  )
+                })}
+                {historyPage.controls}
+              </Stack>
+            ) : null}
           </Collapsible>
         ) : null}
       </Box>
@@ -763,6 +767,9 @@ export default function IssueMonitorPanel() {
   const hasOtherHits = query && (unassigned.length || detached.length)
   const unassignedView = disclosure('unassigned', !!query || !!snap?.settings.showUnassignedByDefault)
   const detachedView = disclosure('detached', !!query)
+  const unassignedPage = pageOf('unassigned', unassigned, 8, m, dismissAgentMenu)
+  const detachedPage = pageOf('detached', detached, 12, m, dismissAgentMenu)
+  const destinations = pageOf('destinations', navChoices ?? [], 12, m, dismissAgentMenu)
   const completedView = disclosure('completed',
     (filtered.active.length === 0 && filtered.completed.length > 0) ||
     filtered.completed.some((issue) => filtered.matchingSessions.has(issue.canonicalKey)))
@@ -851,7 +858,7 @@ export default function IssueMonitorPanel() {
         <Card title={m.chooseDestinationTitle} description={m.chooseDestinationBody}>
           <Stack gap="xs">
             <List label={m.chooseDestinationTitle}>
-              {navChoices.map((dest) => (
+              {destinations.items.map((dest) => (
                 <ListItem
                   key={`${dest.workspaceId}:${dest.terminalId ?? 'ws'}:${dest.sessionId ?? 'none'}`}
                   title={dest.label}
@@ -872,6 +879,7 @@ export default function IssueMonitorPanel() {
                 />
               ))}
             </List>
+            {destinations.controls}
             <Button size="xs" variant="ghost" onPress={() => set(navChoiceAtom, null)}>
               {m.cancel}
             </Button>
@@ -932,6 +940,7 @@ export default function IssueMonitorPanel() {
             options={projectOptions}
             onChange={(value) => {
               dismissAgentMenu()
+              resetPages()
               set(projectFilterAtom, value)
             }}
           />
@@ -952,6 +961,7 @@ export default function IssueMonitorPanel() {
                     current={selected}
                     onPress={() => {
                       dismissAgentMenu()
+                      resetPages()
                       set(statusFilterAtom, tab)
                     }}
                   >
@@ -979,7 +989,11 @@ export default function IssueMonitorPanel() {
       {query && !/^is:(waiting|stale)$/.test(query) &&
         (filtered.matchingSessions.size > 0 || read(onlyMatchesAtom)) ? (
         <Switch label={m.agent.onlyMatches} checked={read(onlyMatchesAtom)}
-          onChange={(value) => { dismissAgentMenu(); set(onlyMatchesAtom, value) }} />
+          onChange={(value) => {
+            dismissAgentMenu()
+            resetPages()
+            set(onlyMatchesAtom, value)
+          }} />
       ) : null}
 
       {snap && !snap.loading ? (
@@ -1049,7 +1063,8 @@ export default function IssueMonitorPanel() {
           open={unassignedView.open} onChange={unassignedView.onChange}
         >
           <Stack gap="xs">
-            {unassignedView.open ? unassigned.map((ws) => {
+            {unassignedView.open ? unassignedPage.items.map((ws) => {
+              const hits = pageOf('unassigned:' + ws.workspaceId, ws.agents, 6, m, dismissAgentMenu)
               const topAgent = ws.agents[0]
               return (
                 <Card key={ws.workspaceId}>
@@ -1084,16 +1099,18 @@ export default function IssueMonitorPanel() {
                     </Row>
                     {query ? (
                       <List label={m.agent.matches(ws.agents.length)}>
-                        {ws.agents.map(a => {
+                        {hits.items.map(a => {
                           const { icon, label } = renderAgentIdentity(a, m, snap)
                           return <ListItem key={a.sessionKey} icon={icon}>{label}</ListItem>
                         })}
                       </List>
                     ) : null}
+                    {query ? hits.controls : null}
                   </Stack>
                 </Card>
               )
             }) : null}
+            {unassignedView.open ? unassignedPage.controls : null}
           </Stack>
         </Collapsible>
       ) : null}
@@ -1105,7 +1122,7 @@ export default function IssueMonitorPanel() {
           open={detachedView.open} onChange={detachedView.onChange}
         >
           <List label={m.detachedSectionTitle(detached.length)}>
-            {detachedView.open ? detached.map((agent) => {
+            {detachedView.open ? detachedPage.items.map((agent) => {
               const { icon, label } = renderAgentIdentity(agent, m, snap)
               return (
                 <ListItem key={agent.sessionKey} icon={icon}>
@@ -1119,6 +1136,7 @@ export default function IssueMonitorPanel() {
               )
             }) : null}
           </List>
+          {detachedView.open ? detachedPage.controls : null}
         </Collapsible>
       ) : null}
     </Stack>

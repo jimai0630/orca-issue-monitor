@@ -155,6 +155,10 @@ export class IssueMonitorWorkerController {
     return () => !this.disposed && this.agentQueries.get(workspaceId) === ticket
   }
 
+  private eventTimer?: ReturnType<typeof setTimeout>
+  private lastPosted: MonitorSnapshot | null = null
+  private statusSignature = ''
+  private writes = Promise.resolve()
   private inFlightRefresh: Promise<MonitorSnapshot> | null = null
   private disposed = false
 
@@ -244,8 +248,8 @@ export class IssueMonitorWorkerController {
           this.agentQueries.delete(id)
           if (this.tracker.needsMetadata(result.sessionKey)) this.queueMetadata(id)
         }
-        const next = this.rebuildSnapshotFromState()
-        await this.publishSnapshot(next, true)
+        const state = payload.mainAgent?.state ?? payload.state
+        await this.publishEvent(state === 'blocked' || state === 'waiting')
       }),
       this.orca.events.on('workspace.created', async () => {
         await this.refresh('workspace.created')
@@ -292,8 +296,13 @@ export class IssueMonitorWorkerController {
     this.metadataTimers.set(workspaceId, timer)
   }
 
-  dispose(): void {
+  async dispose(): Promise<void> {
     this.disposed = true
+    if (this.eventTimer) {
+      clearTimeout(this.eventTimer)
+      this.eventTimer = undefined
+      if (this.snapshot) this.persistSnapshot(this.snapshot)
+    }
     for (const timer of this.metadataTimers.values()) clearTimeout(timer)
     this.metadataTimers.clear()
     if (this.watchDebounceTimer !== null) {
@@ -309,6 +318,7 @@ export class IssueMonitorWorkerController {
       }
     }
     this.disposables.length = 0
+    await this.writes
   }
 
   private async loadSettings(): Promise<void> {
@@ -499,17 +509,21 @@ export class IssueMonitorWorkerController {
       this.orca.host.has('agents.list') && this.orca.api.minor >= 10
 
     if (canQueryByWorkspace) {
-      const results = await Promise.all(
-        this.hostWorkspaces.map(async (ws) => {
-          const current = this.beginAgentQuery(ws.id)
-          try {
-            const res = await this.orca.host.call('agents.list', { workspaceId: ws.id })
-            return { current, ws, agents: res.agents as HostAgentListItem[], ok: true }
-          } catch {
-            return { current, ws, agents: null, ok: false }
-          }
-        })
-      )
+      const query = async (ws: HostWorkspaceRecord) => {
+        const current = this.beginAgentQuery(ws.id)
+        try {
+          const res = await this.orca.host.call('agents.list', { workspaceId: ws.id })
+          return { current, ws, agents: res.agents as HostAgentListItem[], ok: true }
+        } catch {
+          return { current, ws, agents: null, ok: false }
+        }
+      }
+      const results = []
+      // Bound host pressure without changing the order in which results are reconciled.
+      for (let index = 0; index < this.hostWorkspaces.length; index += 8) {
+        if (this.disposed) return
+        results.push(...await Promise.all(this.hostWorkspaces.slice(index, index + 8).map(query)))
+      }
 
       // A failed agent enumeration must not look like an authoritative empty list.
       if (results.some((item) => item.current() && !item.ok)) this.hostStatus = 'partial'
@@ -644,25 +658,58 @@ export class IssueMonitorWorkerController {
     )
   }
 
+  // Always invalidate stale confirmation tokens immediately. Only presentation and
+  // disk I/O are batched. A fixed window keeps continuous work from starving updates.
+  private async publishEvent(urgent: boolean) {
+    if (this.disposed) return
+    const next = this.rebuildSnapshotFromState()
+    this.snapshot = next
+    if (!this.eventTimer) {
+      this.eventTimer = setTimeout(() => {
+        this.eventTimer = undefined
+        if (this.disposed || !this.snapshot) return
+        void this.publishSnapshot(this.snapshot, true)
+      }, 60)
+    }
+    if (urgent) await this.broadcast(next)
+  }
+
+  private async broadcast(snapshot: MonitorSnapshot) {
+    if (this.lastPosted === snapshot) return
+    this.lastPosted = snapshot
+    this.orca.panels.post('issues.updated', snapshot)
+    await this.updateStatusBar(snapshot)
+  }
+
   private async publishSnapshot(snapshot: MonitorSnapshot, persist: boolean): Promise<void> {
     if (this.disposed) return
     this.snapshot = snapshot
+    if (persist && this.eventTimer) {
+      clearTimeout(this.eventTimer)
+      this.eventTimer = undefined
+    }
+    if (persist) this.persistSnapshot(snapshot)
+    await this.broadcast(snapshot)
+    if (persist) await this.writes
+  }
 
-    this.orca.panels.post('issues.updated', snapshot)
-    await this.updateStatusBar(snapshot)
-
-    if (persist) {
+  private persistSnapshot(snapshot: MonitorSnapshot) {
+    const records = this.tracker.getAll().slice(0, 200)
+    const dismissed = this.tracker.getDismissed()
+    const events = this.workflowReader.getLastValidEvents().slice(0, 500)
+    // A slow write must never restore records after a later removal.
+    this.writes = this.writes.then(async () => {
       try {
         const agentCache: StoredAgentCache = {
           version: 1,
           savedAt: snapshot.generatedAt,
-          agents: this.tracker.getAll().slice(0, 200),
-          dismissed: this.tracker.getDismissed()
+          agents: records,
+          dismissed
         }
         const workflowCache: StoredWorkflowCache = {
           version: 1,
-          savedAt: this.lastWorkflowSyncAt ?? snapshot.generatedAt,
-          events: this.workflowReader.getLastValidEvents().slice(0, 500)
+          savedAt: snapshot.sourceHealth.lastWorkflowSyncAt ?? snapshot.generatedAt,
+          events
         }
         await Promise.all([
           this.orca.storage.set(STORAGE_KEY_SNAPSHOT, toJsonValue(snapshot)),
@@ -672,7 +719,7 @@ export class IssueMonitorWorkerController {
       } catch {
         // Persistence errors must not break live updates
       }
-    }
+    })
   }
 
   private async updateStatusBar(snapshot: MonitorSnapshot): Promise<void> {
@@ -708,6 +755,9 @@ export class IssueMonitorWorkerController {
       )
       .slice(0, 256)
 
+    const signature = JSON.stringify([text, tone, tooltip])
+    if (signature === this.statusSignature) return
+    this.statusSignature = signature
     try {
       await this.orca.host.call('statusBar.update', {
         id: STATUS_BAR_ITEM_ID,
@@ -717,6 +767,7 @@ export class IssueMonitorWorkerController {
         tooltip
       })
     } catch {
+      if (this.statusSignature === signature) this.statusSignature = ''
       // Status bar may be unavailable in headless or test environments
     }
   }
@@ -724,11 +775,11 @@ export class IssueMonitorWorkerController {
 
 let activeController: IssueMonitorWorkerController | null = null
 
-export function activateWithOptions(
+export async function activateWithOptions(
   orca: OrcaWorkerApi,
   options?: WorkerOptions
 ): Promise<void> {
-  activeController?.dispose()
+  await activeController?.dispose()
   activeController = new IssueMonitorWorkerController(orca, options)
   return activeController.start()
 }
@@ -737,7 +788,8 @@ export default function activate(orca: OrcaWorkerApi): Promise<void> {
   return activateWithOptions(orca)
 }
 
-export function deactivate(): void {
-  activeController?.dispose()
+export async function deactivate(): Promise<void> {
+  const controller = activeController
   activeController = null
+  await controller?.dispose()
 }

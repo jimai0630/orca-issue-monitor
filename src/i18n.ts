@@ -15,6 +15,7 @@ import type {
 } from './protocol'
 
 const agentEnglish = {
+  previous: 'Previous', next: 'Next',
   onlyMatches: 'Matching sessions only',
   more: 'Actions', detail: 'Details', verify: 'Recheck', remove: 'Remove record',
   clear: 'Clear stale records', stale: 'Stale', conversation: 'Open conversation',
@@ -44,6 +45,7 @@ const agentEnglish = {
 }
 
 const agentChinese: typeof agentEnglish = {
+  previous: '上一页', next: '下一页',
   onlyMatches: '仅看匹配会话',
   more: '操作', detail: '详情', verify: '重新检测', remove: '移除记录',
   clear: '清理过期记录', stale: '过期', conversation: '去原对话',
