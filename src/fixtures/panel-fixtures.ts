@@ -125,6 +125,26 @@ export function completedSnapshot(): MonitorSnapshot {
   })
 }
 
+export function agentMenuSnapshot(): MonitorSnapshot {
+  const snap = completedSnapshot()
+  const issue = snap.issues.find((i) => i.repoFullName === 'acme/alpha' && i.number === 42)!
+  const sample = issue.agents[0]
+  const old = [false, true].map((paneReused, i) => ({
+    ...sample, title: 'Old review ' + i, live: false, stale: true, paneReused,
+    terminalId: null, sessionId: 'old-' + i, sessionKey: 'session:old-' + i,
+    activityState: 'unknown' as const
+  }))
+  const gemini = {
+    ...sample, sessionId: 'gemini-1', sessionKey: 'session:gemini-1', terminalId: 'gemini-term',
+    agentKind: 'gemini', title: '⠋ alpha-42-api · Issue #42 · Write tests',
+    rawState: 'done' as const, activityState: 'idle' as const, turnEnded: true
+  }
+  return {
+    ...snap,
+    issues: [{ ...issue, agents: [...issue.agents, gemini, ...old] }]
+  }
+}
+
 export function workflowDeliverySnapshot(): MonitorSnapshot {
   const betaReady = {
     ...WORKFLOW_FIXTURE_FINALIZATION,

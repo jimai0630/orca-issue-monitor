@@ -41,7 +41,7 @@ declare module 'node:fs/promises' {
     close(): Promise<void>
   }
 
-  export function lstat(path: string): Promise<Stats>
+  export function lstat(path: string | URL): Promise<Stats>
   export function stat(path: string): Promise<Stats>
   export function realpath(path: string): Promise<string>
   export function readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]>

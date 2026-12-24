@@ -14,7 +14,59 @@ import type {
   WorkflowStageKind
 } from './protocol'
 
+const agentEnglish = {
+  more: 'Actions', detail: 'Details', verify: 'Recheck', remove: 'Remove record',
+  clear: 'Clear stale records', stale: 'Stale', conversation: 'Open conversation',
+  confirmLocate: 'Verify & focus', confirmRemove: 'Remove locally',
+  localOnly: 'Only the local list changes. Terminals and Orca history stay intact.',
+  manualOnly: 'Focus only. Check the terminal and close it in Orca.',
+  matches: (n: number) => n === 1 ? '1 matching session' : `${n} matching sessions`,
+  cleanupPaused: 'Removal paused. Check the source status above and refresh.',
+  refreshFromTop: 'Incomplete data. Use Refresh at the top to check again.',
+  ended: 'Turn ended. The terminal may still be open.',
+  counts: (trees: number, live: number, stale: number) =>
+    `${trees} ${trees === 1 ? 'worktree' : 'worktrees'} · ${live} live · ${stale} stale`,
+  noIdentity: 'Cannot verify this session. Refresh or check the worktree.',
+  reused: 'This pane now belongs to another session. Only the old record can be removed.',
+  missing: 'The session was not found in the latest agent list.',
+  pending: 'Session status has not been verified. Recheck before removing records.',
+  terminal: 'Terminal', unknown: 'Unknown agent', workspace: 'Workspace status',
+  located: 'Terminal focused. Check its status before closing it manually.',
+  removed: 'Record removed from the monitor. No terminal was closed.',
+  changed: 'Session or status changed. Recheck before continuing.',
+  incomplete: 'Incomplete data. Refresh and try again.',
+  unavailable: 'Orca could not verify the target or perform the action. Try refreshing.',
+  fullTitle: 'Original name', branch: 'Branch', type: 'Type', observed: 'Last seen',
+  confirmCount: (n: number) => `Remove ${n} ${n === 1 ? 'record' : 'records'}?`
+}
+
+const agentChinese: typeof agentEnglish = {
+  more: '操作', detail: '详情', verify: '重新检测', remove: '移除记录',
+  clear: '清理过期记录', stale: '过期', conversation: '去原对话',
+  confirmLocate: '核验并定位', confirmRemove: '仅移除记录',
+  localOnly: '只移除面板记录，终端和 Orca 会话历史保持不变。',
+  manualOnly: '仅定位。请在 Orca 核对后手动关闭终端。',
+  matches: (n) => `匹配 ${n} 个会话`,
+  cleanupPaused: '数据不全，暂停移除。请查看顶部状态并刷新。',
+  refreshFromTop: '数据不全，请先点顶部刷新，再移除旧记录。',
+  ended: '回合已结束，终端可能仍处于打开状态。',
+  counts: (trees, live, stale) => `${trees} 工作树 · 有效 ${live} · 过期 ${stale}`,
+  noIdentity: '无法核实会话身份，请刷新或前往工作树核对。',
+  reused: '窗格已复用，仅可移除旧记录。',
+  missing: '最近一次 Agent 列表中没有找到原会话。',
+  pending: '尚未核实会话状态，请重新检测后再移除记录。',
+  terminal: '普通终端', unknown: '未知 Agent', workspace: '工作树状态',
+  located: '已定位原终端，请再次确认状态后手动关闭。',
+  removed: '已从面板移除记录，未关闭终端。',
+  changed: '会话或状态已变化，请重新检测后再操作。',
+  incomplete: '数据不完整，请刷新后重试。',
+  unavailable: 'Orca 无法核实目标或执行操作，请刷新后重试。',
+  fullTitle: '原名称', branch: '分支', type: '类型', observed: '最近观测',
+  confirmCount: (n) => `移除 ${n} 条记录？`
+}
+
 export interface Messages {
+  agent: typeof agentEnglish
   panelTitle: string
   refresh: string
   refreshing: string
@@ -120,11 +172,12 @@ export interface Messages {
 }
 
 const EN: Messages = {
+  agent: agentEnglish,
   panelTitle: 'Issue Monitor',
   refresh: 'Refresh',
   refreshing: 'Refreshing…',
   searchLabel: 'Search issues',
-  searchPlaceholder: 'Repo, #number, or title…',
+  searchPlaceholder: 'Issue, agent, PR',
   projectFilterLabel: 'Project',
   allProjects: 'All projects',
   allProjectsWithCount: (count) => `All projects (${count})`,
@@ -363,11 +416,12 @@ const EN: Messages = {
 }
 
 const ZH_CN: Messages = {
+  agent: agentChinese,
   panelTitle: 'Issue 监控',
   refresh: '刷新',
   refreshing: '刷新中…',
   searchLabel: '搜索 Issue',
-  searchPlaceholder: '仓库、#编号或标题…',
+  searchPlaceholder: 'Issue、会话、PR',
   projectFilterLabel: '项目',
   allProjects: '全部项目',
   allProjectsWithCount: (count) => `全部项目 (${count})`,

@@ -12,6 +12,8 @@ Orca runs `src/worker.ts` in an out-of-process Node.js worker under the user's l
 2. **Opt-in only** (`enableWorkflowFeed: false` by default): reading a user-selected bounded local workflow progress feed (`.json`, `.jsonl`, `.ndjson` file or single flat directory) with path traversal rejection, symlink rejection, 2 MiB size cap, and secret/ANSI redaction.
 3. **Opt-in only** (`enableGitHubSync: false` by default): running batched read-only `gh api graphql` queries via the user's existing local `gh` CLI authentication. Never writes to GitHub, never stores tokens, and never requests `secrets:own`.
 
+At startup the worker checks file metadata for the bundled [agent icons](../assets/agents/NOTICE.md) under `assets/agents/`. The panel loads images only from that fixed list. It never downloads icons, reads the Orca installation or constructs paths from session names.
+
 ---
 
 ## 2. Capability-by-Capability Audit
@@ -23,7 +25,7 @@ Orca runs `src/worker.ts` in an out-of-process Node.js worker under the user's l
 | `agent:read` | **Yes** | `agents.list`, `agent.status.changed` | Read-only live agent status (`working`, `blocked`, `waiting`, `done`) and session identity. |
 | `storage:own` | **Yes** | Persist sanitized snapshot metadata (`issueMonitor.snapshot.v1`, `issueMonitor.agents.v1`, `issueMonitor.workflow.v1`) | Enables stale recovery across worker restarts. Never stores transcripts, terminal scrollback, or credentials. |
 | `settings:own` | **Yes** | Read plugin's own configuration settings | Controls language, CLI discovery, optional workflow feed, and optional GitHub sync. |
-| `terminal:send` | **No** | — | Never sends input, commands, or approvals to any terminal. |
+| `terminal:send` | **No** | — | Never sends input, commands, or approvals to any terminal. Orca also requires this capability for `terminal.close`. The manual close flow only verifies and focuses the original terminal. |
 | `terminal:read` | **No** | — | Never scrapes terminal scrollback or stdout. |
 | `agent:launch` | **No** | — | Never starts, resumes, or dispatches agents. |
 | `secrets:own` | **No** | — | Never stores API keys or GitHub tokens. |
@@ -35,9 +37,11 @@ Orca runs `src/worker.ts` in an out-of-process Node.js worker under the user's l
 
 ## 3. Optional Integrations Disabled by Default
 
+The agent cache keeps up to 200 [dismissed turn identifiers](agent-controls.md) in the plugin's existing storage so a refresh can distinguish a dismissed turn from new work. Clearing records leaves host sessions, terminal contents, and native history untouched.
+
 | Setting | Default | Behavior when disabled |
 | --- | --- | --- |
-| `enableWorkflowFeed` | `false` | Zero filesystem calls; plugin operates in local preview mode. |
+| `enableWorkflowFeed` | `false` | No workflow files are read or watched. |
 | `workflowFeedPath` | `""` | Must be explicitly configured as an absolute, non-symlink, non-traversal path. |
 | `enableGitHubSync` | `false` | Zero `gh` CLI calls and zero network activity. |
 | `showUnassignedByDefault` | `false` | Unassigned/ambiguous workspaces stay collapsed until opened by the user. |

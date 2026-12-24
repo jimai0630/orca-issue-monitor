@@ -1,5 +1,7 @@
 import type { Disposable, JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { lstat } from 'node:fs/promises'
+import { artworkDirectory, artworkKeys, type AgentArtwork } from './domain/agent-artwork'
 import { runAgentAction } from './worker/agent-actions'
 import { ActivityTracker, type HostAgentListItem } from './domain/activity'
 import {
@@ -109,6 +111,7 @@ export class IssueMonitorWorkerController {
   private readonly disposables: Disposable[] = []
 
   private snapshot: MonitorSnapshot | null = null
+  private readonly agentArtwork: AgentArtwork[] = []
   private actionPending = false
   private hostWorkspaces: HostWorkspaceRecord[] = []
   private hostProjects: HostProjectRecord[] = []
@@ -155,6 +158,14 @@ export class IssueMonitorWorkerController {
   }
 
   async start(): Promise<void> {
+    // Check the bounded catalog once per load. Missing icons use the native fallback.
+    const localEntry = (path: string) => lstat(new URL('../' + path, import.meta.url)).catch(() => null)
+    if ((await localEntry('assets'))?.isDirectory() && (await localEntry(artworkDirectory))?.isDirectory()) {
+      const files = await Promise.all(artworkKeys.map((key) => localEntry(`${artworkDirectory}/${key}.png`)))
+      files.forEach((file, i) => {
+        if (file?.isFile() && file.size > 0 && file.size <= 512 * 1024) this.agentArtwork.push(artworkKeys[i])
+      })
+    }
     await this.loadSettings()
     await this.restoreCache()
 
@@ -314,6 +325,7 @@ export class IssueMonitorWorkerController {
       }
       if (isMonitorSnapshot(cachedSnap)) {
         this.snapshot = markSnapshotStale(cachedSnap)
+        this.snapshot.agentArtwork = this.agentArtwork
       }
     } catch {
       // Storage cache is purely best-effort
@@ -522,7 +534,7 @@ export class IssueMonitorWorkerController {
       agentsByWorkspace.set(agent.workspaceId, list)
     }
 
-    return reconcileSnapshot({
+    const next = reconcileSnapshot({
       now: this.now(),
       hostWorkspaces: this.hostWorkspaces,
       hostProjects: this.hostProjects,
@@ -552,6 +564,8 @@ export class IssueMonitorWorkerController {
       previousSnapshot: this.snapshot,
       settings: this.settings
     })
+    if (this.agentArtwork.length) next.agentArtwork = this.agentArtwork
+    return next
   }
 
   private isUnavailable(snapshot: MonitorSnapshot): boolean {

@@ -1,7 +1,9 @@
 // Named scenarios for `orca plugin check`.
 // Every scenario uses 100% synthetic data and never touches real user repositories or CLI state.
 import { defineCheck } from 'orca/testing'
+import { artworkKeys } from './domain/agent-artwork'
 import {
+  agentMenuSnapshot,
   buildSnapshot,
   completedSnapshot,
   runningPartialSnapshot,
@@ -9,6 +11,7 @@ import {
 } from './fixtures/panel-fixtures'
 
 const activeMultiIssue = buildSnapshot()
+const agentsWithIcons = () => ({ ...agentMenuSnapshot(), agentArtwork: artworkKeys })
 
 const longTitleSnapshot = buildSnapshot({
   issues: activeMultiIssue.issues.map((issue, idx) =>
@@ -82,7 +85,14 @@ export default defineCheck({
     theme: 'dark',
     settings: { enableCliDiscovery: false },
     requests: {
-      'issues.snapshot': completedSnapshot
+      'issues.snapshot': agentsWithIcons
+    }
+  },
+  agentMenuLight: {
+    theme: 'light',
+    settings: { enableCliDiscovery: false },
+    requests: {
+      'issues.snapshot': agentsWithIcons
     }
   },
   // Degraded CLI unavailable disclosure

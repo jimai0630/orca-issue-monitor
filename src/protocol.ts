@@ -1,6 +1,7 @@
 // Shared panel <-> worker protocol and domain types for Orca Issue Monitor.
 // Every type sent across plugin.request / orca.panels.post is plain JSON.
 
+import type { AgentArtwork } from './domain/agent-artwork'
 import type {
   WorkflowActorKind,
   WorkflowCandidateRef,
@@ -341,6 +342,7 @@ export interface MonitorSettingsSnapshot {
 }
 
 export interface MonitorSnapshot {
+  agentArtwork?: AgentArtwork[]
   version: 1
   generatedAt: number
   loading: boolean

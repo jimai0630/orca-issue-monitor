@@ -25,15 +25,15 @@ import {
   Stack,
   Text,
   update,
-  type IconName,
   type PanelContext,
   type Tone
 } from 'orca'
+import { isStale } from './domain/agent-display'
+import { dismissAgentMenu, reconcileAgentMenu, renderAgentIdentity, renderAgentRows } from './agent-rows'
 import { selectVisibleIssues } from './domain/grouping'
 import { getMessages, resolveLocale, type Messages } from './i18n'
 import type {
   ActivityState,
-  AgentRecord,
   GitHubDeliveryPhase,
   IssueGroup,
   LanguageSetting,
@@ -55,10 +55,11 @@ const loadErrorAtom = atom<string | null>(null)
 const searchAtom = atom<string>('')
 const projectFilterAtom = atom('issueMonitor.projectFilter', 'all', { persist: 'plugin' })
 const statusFilterAtom = atom<StatusTab>('all')
-const completedOpenAtom = atom<boolean | null>(null)
 const sourceNoticeOpenAtom = atom<boolean>(false)
-const cardExpandOverridesAtom = atom<Record<string, boolean>>({})
-const collapsedReposAtom = atom<Record<string, boolean>>({})
+// Search can reveal a deeply nested session without changing the person's
+// normal repository, card, completed or stale-group expansion choices.
+const disclosureAtom = atom<Record<string, boolean>>({})
+const searchDisclosureAtom = atom<Record<string, boolean>>({})
 const languageOverrideAtom = atom<LanguageSetting | null>('issueMonitor.languageOverride', null, {
   persist: 'plugin'
 })
@@ -153,12 +154,22 @@ function issueAccent(issue: IssueGroup): Tone | undefined {
   }
 }
 
-function isCardExpanded(issue: IssueGroup, overrides: Record<string, boolean>): boolean {
-  if (issue.canonicalKey in overrides) {
-    return Boolean(overrides[issue.canonicalKey])
+function setSearch(value: string): void {
+  if (value.trim().toLowerCase() !== read(searchAtom).trim().toLowerCase()) {
+    set(searchDisclosureAtom, {})
+    dismissAgentMenu()
   }
-  const cat = issueCategory(issue)
-  return cat === 'attention' || cat === 'working'
+  set(searchAtom, value)
+}
+
+function disclosure(key: string, initial: boolean) {
+  const target = read(searchAtom).trim() ? searchDisclosureAtom : disclosureAtom
+  const open = read(target)[key] ?? initial
+  const onChange = (next: boolean) => {
+    dismissAgentMenu()
+    update(target, (values) => ({ ...values, [key]: next }))
+  }
+  return { open, onChange, toggle: () => onChange(!open) }
 }
 
 function workflowStepIndex(stage: WorkflowStage): number {
@@ -250,8 +261,7 @@ function buildProjectOptions(
 function renderRepositoryGroups(
   issues: readonly IssueGroup[],
   m: Messages,
-  collapsed: Record<string, boolean>,
-  overrides: Record<string, boolean>
+  matches: Map<string, Set<string>>
 ) {
   const groups = new Map<string, IssueGroup[]>()
   for (const issue of issues) {
@@ -263,19 +273,20 @@ function renderRepositoryGroups(
   return Array.from(groups, ([repo, items]) => {
     // The completed section can contain the same repository as the active list.
     const key = items[0].completed ? `completed:${repo}` : repo
+    const repoView = disclosure('repo:' + key, true)
     return (
       <Stack key={key} gap="xs">
         <List label={repo}>
-          <ListItem key={`repo:${key}`} onPress={() => toggleRepoCollapsed(key)}>
+          <ListItem key={`repo:${key}`} icon={repoView.open ? 'collapse' : 'expand'} onPress={repoView.toggle}>
             <Row justify="between" align="center" gap="xs">
-              <Text size="xs" weight="medium" truncate>{`${collapsed[key] ? '▸' : '▾'} ${repo}`}</Text>
+              <Text size="xs" weight="medium" truncate>{repo}</Text>
               <Text size="xs" muted>{items.length}</Text>
             </Row>
           </ListItem>
         </List>
-        {!collapsed[key] ? (
+        {repoView.open ? (
           <Stack gap="xs">
-            {items.map((issue) => renderIssueCard(issue, isCardExpanded(issue, overrides), m))}
+            {items.map((issue) => renderIssueCard(issue, matches.get(issue.canonicalKey), m))}
           </Stack>
         ) : null}
       </Stack>
@@ -284,6 +295,7 @@ function renderRepositoryGroups(
 }
 
 async function fetchSnapshot(force = false, localeOverride?: string): Promise<void> {
+  if (force) dismissAgentMenu()
   set(refreshingAtom, true)
   set(loadErrorAtom, null)
   const effectiveLocale = localeOverride ?? read(languageOverrideAtom) ?? env.locale
@@ -297,6 +309,7 @@ async function fetchSnapshot(force = false, localeOverride?: string): Promise<vo
           force: false,
           locale: effectiveLocale === 'auto' ? env.locale : effectiveLocale
         })
+    reconcileAgentMenu(next)
     set(snapshotAtom, next)
   } catch (err) {
     set(loadErrorAtom, err instanceof Error ? err.message : String(err))
@@ -340,23 +353,10 @@ function toggleLocale(current: 'en' | 'zh-CN'): void {
   })
 }
 
-function toggleCardExpanded(issue: IssueGroup): void {
-  update(cardExpandOverridesAtom, (prev) => {
-    const currentlyExpanded = isCardExpanded(issue, prev)
-    return { ...prev, [issue.canonicalKey]: !currentlyExpanded }
-  })
-}
-
-function toggleRepoCollapsed(repo: string): void {
-  update(collapsedReposAtom, (prev) => ({
-    ...prev,
-    [repo]: !prev[repo]
-  }))
-}
-
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('issues.updated', (next) => {
+      reconcileAgentMenu(next)
       set(snapshotAtom, next)
       set(loadErrorAtom, null)
     })
@@ -423,124 +423,16 @@ function renderProgress(issue: IssueGroup, m: Messages) {
   )
 }
 
-// The component catalog has no provider logos. Pair native icons with the host's
-// agent kind, so renamed sessions stay identifiable without parsing their titles.
-const agentTypes = new Map<string, [IconName, string]>([
-  ['codex', ['code', 'Codex']],
-  ['antigravity', ['rocket', 'Antigravity']],
-  ['agy', ['rocket', 'Antigravity']],
-  ['claude', ['zap', 'Claude']],
-  ['gemini', ['star', 'Gemini']],
-  ['opencode', ['terminal', 'OpenCode']],
-  ['opencode2', ['terminal', 'OpenCode']],
-  ['copilot', ['bot', 'Copilot']],
-  ['cursor', ['layers', 'Cursor']],
-  ['qwen-code', ['blocks', 'Qwen Code']],
-  ['kiro', ['lightbulb', 'Kiro']],
-  ['codebuddy', ['puzzle', 'CodeBuddy']],
-  ['qoder', ['wrench', 'Qoder']],
-  ['qoder-cn', ['wrench', 'Qoder']],
-  ['pi', ['gauge', 'Pi']],
-  ['mimo-code', ['cloud', 'MiMo Code']],
-  ['droid', ['plug', 'Droid']],
-  ['grok', ['globe', 'Grok']],
-  ['devin', ['hammer', 'Devin']],
-  ['omp', ['activity', 'OMP']],
-  ['prime-agent', ['flag', 'Prime Agent']],
-  ['kimi', ['book', 'Kimi']],
-  ['muse', ['edit', 'Muse']],
-  ['zcode', ['file-text', 'ZCode']],
-  ['dsh', ['package', 'DSH']],
-  ['jcode', ['branch', 'JCode']],
-  ['hermes', ['link', 'Hermes']]
-])
-
-function agentIdentity(agent: AgentRecord) {
-  const kind = agent.agentKind?.trim()
-  const provider = kind ? agentTypes.get(kind.toLowerCase()) : undefined
-  const icon: IconName = provider?.[0] ?? 'agent'
-  const name = provider?.[1] ?? kind
-  const title = agent.title?.trim() || name || agent.sessionKey
-  // Reserve the start of the line for the session name on narrow sidebars.
-  const suffix = name && !title.toLowerCase().includes(name.toLowerCase()) ? ` · ${name}` : ''
-  return { icon, title, suffix }
-}
-
-function renderAgentRow(agent: AgentRecord, m: Messages) {
-  const { icon, title, suffix } = agentIdentity(agent)
-  const statusSuffix = [
-    m.activityNames[agent.activityState],
-    agent.paneReused ? m.paneReusedBadge : null,
-    agent.stale ? m.staleBadge : null
-  ]
-    .filter(Boolean)
-    .join(' · ')
-
-  const isRunning = agent.activityState === 'working'
-  const stateTone = agent.paneReused || agent.stale ? 'warning' : activityTone(agent.activityState)
-  const muted = stateTone === 'neutral'
-
-  return (
-    <ListItem
-      key={agent.sessionKey}
-      icon={icon}
-      disabled={!agent.workspaceId}
-      onPress={() => {
-        // Without a session ID, a stale terminal handle cannot identify its original occupant.
-        if (!agent.sessionId && (agent.stale || agent.paneReused)) {
-          set(navChoiceAtom, null)
-          set(navStaleAtom, {
-            status: 'stale',
-            reason: agent.paneReused ? 'pane-reused' : 'session-missing',
-            message: '',
-            fallbackWorkspaceId: agent.workspaceId,
-            fallbackWorkspaceName: null
-          })
-          return
-        }
-        return runNavigate({
-          workspaceId: agent.workspaceId,
-          terminalId: agent.terminalId,
-          sessionId: agent.sessionId
-        })
-      }}
-    >
-      <Row justify="between" align="center" gap="xs">
-        <Box direction="row" align="center" gap="xs" grow minWidth={0}>
-          {stateTone === 'accent' ? (
-            <Text size="xs">🔵</Text>
-          ) : (
-            <Box
-              width={6}
-              height={6}
-              radius="full"
-              background={muted ? 'muted' : stateTone}
-              border={muted ? true : stateTone}
-              shrink={false}
-            />
-          )}
-          <Text size="xs" truncate>
-            {title}
-            {suffix ? <Text size="xs" muted>{suffix}</Text> : null}
-          </Text>
-        </Box>
-        <Box shrink={false} maxWidth="65%">
-          <Text
-            truncate
-            size="xs"
-            tone={stateTone}
-            muted={muted}
-            weight={isRunning ? 'medium' : 'regular'}
-          >
-            {statusSuffix}
-          </Text>
-        </Box>
-      </Row>
-    </ListItem>
-  )
-}
-
-function renderIssueCard(issue: IssueGroup, expanded: boolean, m: Messages) {
+function renderIssueCard(issue: IssueGroup, matches: Set<string> | undefined, m: Messages) {
+  const card = disclosure('card:' + issue.canonicalKey, !!matches?.size || issueCategory(issue) !== 'idle')
+  const expanded = card.open
+  const staleView = disclosure('stale:' + issue.canonicalKey,
+    issue.agents.some((agent) => isStale(agent) && matches?.has(agent.sessionKey)))
+  const staleCount = issue.agents.filter(isStale).length
+  const summary = staleCount
+    ? m.agent.counts(issue.worktrees.length, issue.agents.length - staleCount, staleCount)
+    : m.compactWorktreeAgentSummary(issue.worktrees.length, issue.agents.length)
+  const snap = read(snapshotAtom)!
   const displayTitle = issue.title?.trim() ?? ''
   const issueLabel = `${issue.repoFullName}#${issue.number}`
   // Orca limits label props to 1 KiB. The title itself remains searchable in full.
@@ -569,7 +461,9 @@ function renderIssueCard(issue: IssueGroup, expanded: boolean, m: Messages) {
     !pause &&
     (issue.nextAction === 'jump-blocked' ||
       issue.nextAction === 'jump-waiting' ||
-      issue.nextAction === 'inspect-unknown')
+      (issue.nextAction === 'inspect-unknown' && issue.agents.some(
+        (agent) => !isStale(agent) && agent.activityState === 'unknown'
+      )))
 
   return (
     <Box
@@ -593,7 +487,7 @@ function renderIssueCard(issue: IssueGroup, expanded: boolean, m: Messages) {
         <Row justify="between" align={compact ? 'center' : 'start'} gap="xs">
           <Box grow minWidth={0}>
             <List label={issueLabel}>
-              <ListItem key={`title:${issue.canonicalKey}`} onPress={() => toggleCardExpanded(issue)}>
+              <ListItem key={`title:${issue.canonicalKey}`} onPress={card.toggle}>
                 {/* Text only supports single-line truncation. Keep two lines visible and allow scrolling. */}
                 <Box maxHeight={40} scroll="y" minWidth={0}>
                   <Text
@@ -724,18 +618,13 @@ function renderIssueCard(issue: IssueGroup, expanded: boolean, m: Messages) {
               size="xs"
               variant="ghost"
               tooltip={wf ? m.stepperTooltip : titleHint}
-              onPress={() => toggleCardExpanded(issue)}
+              icon={expanded ? 'collapse' : 'expand'}
+              onPress={card.toggle}
             >
-              {`${expanded ? '▾' : '▸'} ${m.compactWorktreeAgentSummary(
-                issue.worktrees.length,
-                issue.agents.length
-              )}`}
+              {summary}
             </Button>
-            {/* The host accent can be monochrome. Keep the running mark blue in that theme. */}
             {cat === 'working' ? (
-              <Box background="accent" radius="sm" paddingX="xs">
-                <Text size="xs" weight="medium">{`🔵 ${m.runningCount(issue.counts.working)}`}</Text>
-              </Box>
+              <Badge tone="accent">{m.runningCount(issue.counts.working)}</Badge>
             ) : null}
             {!wf && !issue.github && cat === 'attention' && !expanded ? (
               <Badge tone={activityTone(issue.primaryActivity)}>
@@ -754,12 +643,12 @@ function renderIssueCard(issue: IssueGroup, expanded: boolean, m: Messages) {
           </Text>
         </Row>
 
-        {expanded && issue.agents.length > 0 ? (
+        {expanded ? (
           <Stack gap="xs">
-            <Separator />
-            <List label={issueLabel}>
-              {issue.agents.map((agent) => renderAgentRow(agent, m))}
-            </List>
+            {issue.agents.length > 0 ? <Separator /> : null}
+            {renderAgentRows(issue, snap, m, runNavigate, () => fetchSnapshot(true), {
+              matches, staleView, refreshing: read(refreshingAtom)
+            })}
           </Stack>
         ) : null}
 
@@ -825,8 +714,6 @@ export default function IssueMonitorPanel() {
   const projectFilter = read(projectFilterAtom)
   const statusFilter = read(statusFilterAtom)
   const sourceNoticeOpen = read(sourceNoticeOpenAtom)
-  const expandOverrides = read(cardExpandOverridesAtom)
-  const collapsedRepos = read(collapsedReposAtom)
   const langOverride = read(languageOverrideAtom)
   const navChoices = read(navChoiceAtom)
   const navStale = read(navStaleAtom)
@@ -843,12 +730,11 @@ export default function IssueMonitorPanel() {
 
   const filtered = snap
     ? selectVisibleIssues(snap.issues, { project: safeProjectValue, search })
-    : { active: [], completed: [], totalMatching: 0 }
+    : { active: [], completed: [], matchingSessions: new Map<string, Set<string>>(), totalMatching: 0 }
 
-  // Only auto-open when the project/search would otherwise hide every result.
-  const completedOpen =
-    read(completedOpenAtom) ??
-    (filtered.active.length === 0 && filtered.completed.length > 0)
+  const completedView = disclosure('completed',
+    (filtered.active.length === 0 && filtered.completed.length > 0) ||
+    filtered.completed.some((issue) => filtered.matchingSessions.has(issue.canonicalKey)))
 
   // Counts describe the selected project and stay stable while the user types.
   const tabCounts = { all: 0, attention: 0, working: 0, idle: 0 }
@@ -888,11 +774,11 @@ export default function IssueMonitorPanel() {
                 size="xs"
                 variant="ghost"
                 tone={sourceTone(overallStatus)}
-                icon={isSourceDegraded ? 'warning' : 'check'}
+                icon={sourceNoticeOpen ? 'collapse' : isSourceDegraded ? 'warning' : 'check'}
                 tooltip={m.sourceStatusTooltip}
                 onPress={() => set(sourceNoticeOpenAtom, !sourceNoticeOpen)}
               >
-                {`${sourcePillLabel} ${sourceNoticeOpen ? '▴' : '▾'}`}
+                {sourcePillLabel}
               </Button>
             </Box>
           ) : null}
@@ -1004,7 +890,7 @@ export default function IssueMonitorPanel() {
             labelHidden
             placeholder={m.searchPlaceholder}
             value={search}
-            onChange={(value) => set(searchAtom, value)}
+            onChange={setSearch}
           />
         </Box>
         <Box width="46%" maxWidth={166} shrink={false}>
@@ -1013,7 +899,10 @@ export default function IssueMonitorPanel() {
             labelHidden
             value={safeProjectValue}
             options={projectOptions}
-            onChange={(value) => set(projectFilterAtom, value)}
+            onChange={(value) => {
+              dismissAgentMenu()
+              set(projectFilterAtom, value)
+            }}
           />
         </Box>
       </Box>
@@ -1030,7 +919,10 @@ export default function IssueMonitorPanel() {
                   <ListItem
                     key={`filter:${tab}`}
                     current={selected}
-                    onPress={() => set(statusFilterAtom, tab)}
+                    onPress={() => {
+                      dismissAgentMenu()
+                      set(statusFilterAtom, tab)
+                    }}
                   >
                     <Row justify="center" align="center" gap="xs">
                       <Text size="xs" weight={selected ? 'semibold' : 'regular'} muted={!selected} truncate>
@@ -1056,13 +948,13 @@ export default function IssueMonitorPanel() {
       {snap && !snap.loading ? (
         <Collapsible
           title={m.completedSectionTitle(filtered.completed.length)}
-          open={completedOpen}
-          onChange={(open) => set(completedOpenAtom, open)}
+          open={completedView.open}
+          onChange={completedView.onChange}
         >
-          {completedOpen ? (
+          {completedView.open ? (
             <Stack gap="xs">
               {filtered.completed.length > 0 ? (
-                renderRepositoryGroups(filtered.completed, m, collapsedRepos, expandOverrides)
+                renderRepositoryGroups(filtered.completed, m, filtered.matchingSessions)
               ) : (
                 <Text size="xs" muted>
                   {snap.issues.some((issue) => issue.completed)
@@ -1099,7 +991,7 @@ export default function IssueMonitorPanel() {
             size="xs"
             variant="outline"
             onPress={() => {
-              set(searchAtom, '')
+              setSearch('')
               set(projectFilterAtom, 'all')
               set(statusFilterAtom, 'all')
             }}
@@ -1109,7 +1001,7 @@ export default function IssueMonitorPanel() {
         </EmptyState>
       ) : (
         <Stack gap="sm">
-          {renderRepositoryGroups(visibleActive, m, collapsedRepos, expandOverrides)}
+          {renderRepositoryGroups(visibleActive, m, filtered.matchingSessions)}
         </Stack>
       )}
 
@@ -1169,11 +1061,11 @@ export default function IssueMonitorPanel() {
         >
           <List label={m.detachedSectionTitle(snap.detachedAgents.length)}>
             {snap.detachedAgents.map((agent) => {
-              const { icon, title, suffix } = agentIdentity(agent)
+              const { icon, label } = renderAgentIdentity(agent, m, snap)
               return (
                 <ListItem key={agent.sessionKey} icon={icon}>
                   <Row justify="between" align="center" gap="xs" wrap>
-                    <Text size="xs" truncate>{title}{suffix}</Text>
+                    {label}
                     <Badge tone={activityTone(agent.activityState)}>
                       {m.activityNames[agent.activityState]}
                     </Badge>

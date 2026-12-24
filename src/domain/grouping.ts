@@ -10,6 +10,7 @@ import type {
   UnassignedWorkspace,
   WorktreeSummary
 } from '../protocol'
+import { agentMatchesSearch } from './agent-display'
 import { activityPriority, sortAgents, summarizeIssueActivity, type HostWorkspaceStatus } from './activity'
 import { reconcileGitHubIssueStatus, type RawGitHubRepoSnapshot } from './github-reconcile'
 import { extractWorktreeIssueLinks, type CliWorktreeRecord } from './identity'
@@ -77,6 +78,7 @@ export interface IssueQuery {
 export interface FilteredIssuesResult {
   active: IssueGroup[]
   completed: IssueGroup[]
+  matchingSessions: Map<string, Set<string>>
   totalMatching: number
 }
 
@@ -563,6 +565,7 @@ export function selectVisibleIssues(
   const projectFilter = query.project.trim()
   const rawSearch = query.search.trim().toLowerCase()
   const numericSearch = rawSearch.startsWith('#') ? rawSearch.slice(1) : rawSearch
+  const matchingSessions = new Map<string, Set<string>>()
 
   const matched = issues.filter((issue) => {
     if (projectFilter && projectFilter !== 'all' && issue.repoFullName !== projectFilter) {
@@ -570,6 +573,20 @@ export function selectVisibleIssues(
     }
     if (!rawSearch) return true
 
+    const hits = issue.agents.filter((agent) => agentMatchesSearch(agent, issue, rawSearch))
+    if (hits.length) {
+      matchingSessions.set(issue.canonicalKey, new Set(hits.map((agent) => agent.sessionKey)))
+      return true
+    }
+
+    const relatedPrs = issue.github?.matchedPrs ?? []
+    const prNumbers = [
+      ...issue.worktrees.flatMap((wt) => wt.pullRequests.map((pr) => pr.number)),
+      ...issue.localReadiness.existingPrNumbers,
+      ...relatedPrs.map((pr) => pr.number)
+    ]
+    const prQuery = /^pr\s*#?\s*(\d+)$/i.exec(rawSearch)
+    if (prQuery && prNumbers.includes(Number(prQuery[1]))) return true
     const haystack = [
       issue.repoFullName,
       issue.host,
@@ -577,7 +594,10 @@ export function selectVisibleIssues(
       String(issue.number),
       issue.title ?? '',
       ...issue.worktrees.map((w) => w.name),
-      ...issue.worktrees.map((w) => w.branch ?? '')
+      ...issue.worktrees.map((w) => w.branch ?? ''),
+      ...prNumbers.map((number) => `#${number}`),
+      ...relatedPrs.map((pr) => pr.headBranch),
+      issue.workflow?.candidate?.branch
     ]
       .join(' ')
       .toLowerCase()
@@ -596,6 +616,7 @@ export function selectVisibleIssues(
   return {
     active,
     completed,
+    matchingSessions,
     totalMatching: sorted.length
   }
 }
