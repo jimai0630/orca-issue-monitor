@@ -1,6 +1,7 @@
 // Shared panel <-> worker protocol and domain types for Orca Issue Monitor.
 // Every type sent across plugin.request / orca.panels.post is plain JSON.
 
+import type { AgentArtwork } from './domain/agent-artwork'
 import type {
   WorkflowActorKind,
   WorkflowCandidateRef,
@@ -341,6 +342,7 @@ export interface MonitorSettingsSnapshot {
 }
 
 export interface MonitorSnapshot {
+  agentArtwork?: AgentArtwork[]
   version: 1
   generatedAt: number
   loading: boolean
@@ -354,6 +356,16 @@ export interface MonitorSnapshot {
   sourceHealth: SourceHealth
   settings: MonitorSettingsSnapshot
 }
+
+export interface AgentActionRequest {
+  action: 'locate-to-close' | 'remove' | 'clean-stale'
+  issueKey: string
+  targets: { sessionKey: string; revision: string }[]
+  confirmed: boolean
+}
+
+export type AgentActionResult =
+  | 'located' | 'removed' | 'changed' | 'incomplete' | 'unavailable'
 
 export interface NavigationDestination {
   kind: 'terminal' | 'workspace'
@@ -413,6 +425,7 @@ declare module 'orca' {
       output: MonitorSnapshot
     }
     'issues.navigate': { input: NavigateRequest; output: NavigateResult }
+    'issues.agentAction': { input: AgentActionRequest; output: AgentActionResult }
   }
   interface PluginPanelEvents {
     'issues.updated': MonitorSnapshot

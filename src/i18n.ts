@@ -14,7 +14,59 @@ import type {
   WorkflowStageKind
 } from './protocol'
 
+const agentEnglish = {
+  more: 'Actions', detail: 'Details', verify: 'Recheck', remove: 'Remove record',
+  clear: 'Clear stale records', stale: 'Stale', conversation: 'Open conversation',
+  confirmLocate: 'Verify & focus', confirmRemove: 'Remove locally',
+  localOnly: 'Only the local list changes. Terminals and Orca history stay intact.',
+  manualOnly: 'Focus only. Check the terminal and close it in Orca.',
+  matches: (n: number) => n === 1 ? '1 matching session' : `${n} matching sessions`,
+  cleanupPaused: 'Removal paused. Check the source status above and refresh.',
+  refreshFromTop: 'Incomplete data. Use Refresh at the top to check again.',
+  ended: 'Turn ended. The terminal may still be open.',
+  counts: (trees: number, live: number, stale: number) =>
+    `${trees} ${trees === 1 ? 'worktree' : 'worktrees'} · ${live} live · ${stale} stale`,
+  noIdentity: 'Cannot verify this session. Refresh or check the worktree.',
+  reused: 'This pane now belongs to another session. Only the old record can be removed.',
+  missing: 'The session was not found in the latest agent list.',
+  pending: 'Session status has not been verified. Recheck before removing records.',
+  terminal: 'Terminal', unknown: 'Unknown agent', workspace: 'Workspace status',
+  located: 'Terminal focused. Check its status before closing it manually.',
+  removed: 'Record removed from the monitor. No terminal was closed.',
+  changed: 'Session or status changed. Recheck before continuing.',
+  incomplete: 'Incomplete data. Refresh and try again.',
+  unavailable: 'Orca could not verify the target or perform the action. Try refreshing.',
+  fullTitle: 'Original name', branch: 'Branch', type: 'Type', observed: 'Last seen',
+  confirmCount: (n: number) => `Remove ${n} ${n === 1 ? 'record' : 'records'}?`
+}
+
+const agentChinese: typeof agentEnglish = {
+  more: '操作', detail: '详情', verify: '重新检测', remove: '移除记录',
+  clear: '清理过期记录', stale: '过期', conversation: '去原对话',
+  confirmLocate: '核验并定位', confirmRemove: '仅移除记录',
+  localOnly: '只移除面板记录，终端和 Orca 会话历史保持不变。',
+  manualOnly: '仅定位。请在 Orca 核对后手动关闭终端。',
+  matches: (n) => `匹配 ${n} 个会话`,
+  cleanupPaused: '数据不全，暂停移除。请查看顶部状态并刷新。',
+  refreshFromTop: '数据不全，请先点顶部刷新，再移除旧记录。',
+  ended: '回合已结束，终端可能仍处于打开状态。',
+  counts: (trees, live, stale) => `${trees} 工作树 · 有效 ${live} · 过期 ${stale}`,
+  noIdentity: '无法核实会话身份，请刷新或前往工作树核对。',
+  reused: '窗格已复用，仅可移除旧记录。',
+  missing: '最近一次 Agent 列表中没有找到原会话。',
+  pending: '尚未核实会话状态，请重新检测后再移除记录。',
+  terminal: '普通终端', unknown: '未知 Agent', workspace: '工作树状态',
+  located: '已定位原终端，请再次确认状态后手动关闭。',
+  removed: '已从面板移除记录，未关闭终端。',
+  changed: '会话或状态已变化，请重新检测后再操作。',
+  incomplete: '数据不完整，请刷新后重试。',
+  unavailable: 'Orca 无法核实目标或执行操作，请刷新后重试。',
+  fullTitle: '原名称', branch: '分支', type: '类型', observed: '最近观测',
+  confirmCount: (n) => `移除 ${n} 条记录？`
+}
+
 export interface Messages {
+  agent: typeof agentEnglish
   panelTitle: string
   refresh: string
   refreshing: string
@@ -22,11 +74,28 @@ export interface Messages {
   searchPlaceholder: string
   projectFilterLabel: string
   allProjects: string
+  allProjectsWithCount: (count: number) => string
+  statusFilterLabels: {
+    all: string
+    attention: string
+    working: string
+    idle: string
+  }
+  statusFilterTooltips: {
+    all: string
+    attention: string
+    working: string
+    idle: string
+  }
+  sourceStatusTooltip: string
+  sourceHealthyTitle: string
+  sourceHealthyBody: (hasWorkflow: boolean, hasGitHub: boolean) => string
+  sourceModePill: (hasWorkflow: boolean, hasGitHub: boolean) => string
+  compactWorktreeAgentSummary: (worktrees: number, totalAgents: number) => string
+  runningCount: (count: number) => string
+  stepperTooltip: string
+  noMatchingTabBody: string
   languageToggleLabel: string
-  summaryUniqueIssues: (count: number) => string
-  summaryAttention: (count: number) => string
-  summaryWorking: (count: number) => string
-  stageLabel: string
   stageNames: Record<WorkflowStageKind, string>
   revisionBadge: (rev: number) => string
   reviewRoundsBadge: (rounds: number) => string
@@ -42,15 +111,11 @@ export interface Messages {
   readinessReasons: Record<LocalPrReadinessReason, string>
   unverifiedChecksLabel: (checks: readonly string[]) => string
   existingPrDistinctNote: (prNumbers: readonly number[]) => string
-  activityLabel: string
   activityNames: Record<ActivityState, string>
-  nextActionLabel: string
   nextActions: Record<NextActionKind, string>
-  turnEndedHint: string
   concurrentWorkHint: (workingCount: number) => string
   staleBadge: string
   paneReusedBadge: string
-  sourceFreshnessLabel: string
   sourceStatusNames: Record<SourceStatus, string>
   degradedCliTitle: string
   degradedCliBody: string
@@ -93,32 +158,61 @@ export interface Messages {
     'permission-denied': string
   }
   completedSectionTitle: (count: number) => string
+  completedEmpty: string
+  completedSyncOff: string
+  completedNoMatches: string
   unassignedSectionTitle: (count: number) => string
   unassignedSectionDesc: string
   unassignedReasonUnlinked: string
   unassignedReasonAmbiguous: string
   detachedSectionTitle: (count: number) => string
   detachedSectionDesc: string
-  worktreeCount: (count: number) => string
-  agentCount: (count: number) => string
-  lastObserved: string
   statusBarText: (uniqueIssues: number, attention: number, working: number, degraded: boolean) => string
   statusBarTooltip: (uniqueIssues: number, attention: number, working: number, degraded: boolean) => string
 }
 
 const EN: Messages = {
+  agent: agentEnglish,
   panelTitle: 'Issue Monitor',
   refresh: 'Refresh',
   refreshing: 'Refreshing…',
   searchLabel: 'Search issues',
-  searchPlaceholder: 'Repo, #number, or title…',
+  searchPlaceholder: 'Issue, agent, PR',
   projectFilterLabel: 'Project',
   allProjects: 'All projects',
+  allProjectsWithCount: (count) => `All projects (${count})`,
+  statusFilterLabels: {
+    all: 'All',
+    attention: 'Attn',
+    working: 'Active',
+    idle: 'Idle'
+  },
+  statusFilterTooltips: {
+    all: 'Show all active issues',
+    attention: 'Issues needing attention',
+    working: 'Issues with active agents',
+    idle: 'Idle issues'
+  },
+  sourceStatusTooltip: 'Toggle data source details',
+  sourceHealthyTitle: 'Live data sources',
+  sourceHealthyBody: (hasWorkflow, hasGitHub) => {
+    const parts = ['local Orca workspaces and live agents']
+    if (hasWorkflow) parts.push('local workflow feed')
+    if (hasGitHub) parts.push('read-only GitHub sync')
+    return `Monitoring ${parts.join(', ')}.`
+  },
+  sourceModePill: (hasWorkflow, hasGitHub) => {
+    if (hasWorkflow && hasGitHub) return 'Local + WF + GH'
+    if (hasWorkflow) return 'Local + WF'
+    if (hasGitHub) return 'Local + GH'
+    return 'Live'
+  },
+  compactWorktreeAgentSummary: (worktrees, agents) =>
+    `${worktrees} ${worktrees === 1 ? 'worktree' : 'worktrees'} · ${agents} ${agents === 1 ? 'agent' : 'agents'}`,
+  runningCount: (count) => `${count} active`,
+  stepperTooltip: 'Analysis → Plan → Dev → Review → Ready',
+  noMatchingTabBody: 'No issues match this filter. Switch status tabs or clear filters.',
   languageToggleLabel: '中文',
-  summaryUniqueIssues: (n) => `${n} ${n === 1 ? 'issue' : 'issues'}`,
-  summaryAttention: (n) => `${n} need attention`,
-  summaryWorking: (n) => `${n} working`,
-  stageLabel: 'Stage',
   stageNames: {
     'local-preview': 'Local preview',
     analysis: 'Analysis',
@@ -138,7 +232,7 @@ const EN: Messages = {
     'uncertain-handoff': 'Uncertain handoff'
   },
   jumpConversationAction: 'Jump to original conversation',
-  noPanelApprovalHint: 'Respond in the original conversation (panel is read-only).',
+  noPanelApprovalHint: 'This panel is read-only. Reply in the conversation.',
   stageHistoryTitle: (activeCount, supersededCount) =>
     supersededCount > 0
       ? `Stage history (${activeCount} active · ${supersededCount} superseded)`
@@ -174,8 +268,7 @@ const EN: Messages = {
   },
   unverifiedChecksLabel: (checks) => `Unverified checks: ${checks.join(', ')}`,
   existingPrDistinctNote: (prs) =>
-    `Existing PR ${prs.map((n) => `#${n}`).join(', ')} linked (remote delivery tracked separately)`,
-  activityLabel: 'Activity',
+    `Linked PR ${prs.map((n) => `#${n}`).join(', ')}`,
   activityNames: {
     blocked: 'Blocked',
     waiting: 'Waiting',
@@ -183,7 +276,6 @@ const EN: Messages = {
     idle: 'Idle',
     unknown: 'Unknown'
   },
-  nextActionLabel: 'Next',
   nextActions: {
     'jump-decision': 'Respond to requested decision in original conversation',
     'jump-handoff': 'Inspect uncertain or interrupted handoff in original conversation',
@@ -195,11 +287,9 @@ const EN: Messages = {
     'review-idle': 'Inspect idle worktree (turn ended — not complete)',
     'inspect-empty': 'Open worktree to inspect progress'
   },
-  turnEndedHint: 'Turn ended (not marked complete or PR-ready)',
   concurrentWorkHint: (n) => `${n} other ${n === 1 ? 'agent' : 'agents'} still working`,
   staleBadge: 'Stale',
   paneReusedBadge: 'Pane reused',
-  sourceFreshnessLabel: 'Sources',
   sourceStatusNames: {
     ok: 'Live',
     partial: 'Partial',
@@ -306,15 +396,15 @@ const EN: Messages = {
       'Grant workspace:write access in Orca plugin settings to focus terminals or open workspaces.'
   },
   completedSectionTitle: (n) => `Completed (${n})`,
+  completedEmpty: 'No completed issues yet. Closed issues stay active while work or blockers remain.',
+  completedSyncOff: 'No completed issues yet. GitHub sync is off. Idle agents do not mark an issue complete.',
+  completedNoMatches: 'No completed issues match this project and search.',
   unassignedSectionTitle: (n) => `Unassigned workspaces (${n})`,
   unassignedSectionDesc: 'Workspaces without a verified GitHub issue link stay inspectable here.',
   unassignedReasonUnlinked: 'Unlinked',
   unassignedReasonAmbiguous: 'Ambiguous link',
   detachedSectionTitle: (n) => `Detached agents (${n})`,
   detachedSectionDesc: 'Agent events received without a workspace ID are kept separate.',
-  worktreeCount: (n) => `${n} ${n === 1 ? 'worktree' : 'worktrees'}`,
-  agentCount: (n) => `${n} ${n === 1 ? 'agent' : 'agents'}`,
-  lastObserved: 'Observed',
   statusBarText: (issues, attention, working, degraded) => {
     const suffix = degraded ? ' !' : ''
     if (attention > 0) return `Issues: ${issues} (${attention} attn)${suffix}`
@@ -326,18 +416,46 @@ const EN: Messages = {
 }
 
 const ZH_CN: Messages = {
+  agent: agentChinese,
   panelTitle: 'Issue 监控',
   refresh: '刷新',
   refreshing: '刷新中…',
   searchLabel: '搜索 Issue',
-  searchPlaceholder: '仓库、#编号或标题…',
+  searchPlaceholder: 'Issue、会话、PR',
   projectFilterLabel: '项目',
   allProjects: '全部项目',
+  allProjectsWithCount: (count) => `全部项目 (${count})`,
+  statusFilterLabels: {
+    all: '全部',
+    attention: '待处理',
+    working: '运行中',
+    idle: '空闲'
+  },
+  statusFilterTooltips: {
+    all: '查看全部活跃 Issue',
+    attention: '查看待处理 Issue',
+    working: '查看运行中 Issue',
+    idle: '查看空闲 Issue'
+  },
+  sourceStatusTooltip: '点击展开或收起数据源说明',
+  sourceHealthyTitle: '数据源状态正常',
+  sourceHealthyBody: (hasWorkflow, hasGitHub) => {
+    const parts = ['本机工作树与实时 Agent']
+    if (hasWorkflow) parts.push('本地工作流 Feed')
+    if (hasGitHub) parts.push('GitHub 只读缓存')
+    return `已启用${parts.join('、')}。`
+  },
+  sourceModePill: (hasWorkflow, hasGitHub) => {
+    if (hasWorkflow && hasGitHub) return '本机 + 工作流 + GH'
+    if (hasWorkflow) return '本机 + 工作流'
+    if (hasGitHub) return '本机 + GH'
+    return '实时'
+  },
+  compactWorktreeAgentSummary: (worktrees, agents) => `${worktrees} 工作树 · ${agents} Agent`,
+  runningCount: (count) => `${count} 运行中`,
+  stepperTooltip: '分析 → 方案 → 开发 → 评审 → 就绪',
+  noMatchingTabBody: '当前筛选条件下暂无 Issue，可切换状态标签或清除筛选。',
   languageToggleLabel: 'EN',
-  summaryUniqueIssues: (n) => `${n} 个 Issue`,
-  summaryAttention: (n) => `${n} 待处理`,
-  summaryWorking: (n) => `${n} 运行中`,
-  stageLabel: '阶段',
   stageNames: {
     'local-preview': '本地预览',
     analysis: '需求分析',
@@ -356,8 +474,8 @@ const ZH_CN: Messages = {
     'workflow-blockage': '流程阻塞',
     'uncertain-handoff': '交接状态不明'
   },
-  jumpConversationAction: '前往原对话',
-  noPanelApprovalHint: '请回到原对话确认或处理（本面板只读，不直接审批）。',
+  jumpConversationAction: '去原对话',
+  noPanelApprovalHint: '此处只读，请在原对话处理。',
   stageHistoryTitle: (activeCount, supersededCount) =>
     supersededCount > 0
       ? `阶段历史 (${activeCount} 当前 · ${supersededCount} 已取代)`
@@ -393,8 +511,7 @@ const ZH_CN: Messages = {
   },
   unverifiedChecksLabel: (checks) => `未验证检查：${checks.join('、')}`,
   existingPrDistinctNote: (prs) =>
-    `已关联 PR ${prs.map((n) => `#${n}`).join('、')}（远端交付状态独立核算）`,
-  activityLabel: '活动',
+    `已关联 PR ${prs.map((n) => `#${n}`).join('、')}`,
   activityNames: {
     blocked: '已阻塞',
     waiting: '等待输入',
@@ -402,7 +519,6 @@ const ZH_CN: Messages = {
     idle: '空闲',
     unknown: '未知'
   },
-  nextActionLabel: '下一步',
   nextActions: {
     'jump-decision': '前往原对话回应待确认决策',
     'jump-handoff': '前往原对话核查中断或不确定的交接',
@@ -414,11 +530,9 @@ const ZH_CN: Messages = {
     'review-idle': '复核空闲工作树（回合已结束，未标记完成）',
     'inspect-empty': '打开工作树查看进度'
   },
-  turnEndedHint: '回合已结束（不会自动标记完成或可提 PR）',
   concurrentWorkHint: (n) => `另有 ${n} 个 Agent 仍在运行`,
   staleBadge: '已过期',
   paneReusedBadge: '窗格已复用',
-  sourceFreshnessLabel: '数据源',
   sourceStatusNames: {
     ok: '实时',
     partial: '部分数据',
@@ -519,15 +633,15 @@ const ZH_CN: Messages = {
     'permission-denied': '请在 Orca 插件设置中授予 workspace:write 权限以支持跳转。'
   },
   completedSectionTitle: (n) => `已完成 (${n})`,
+  completedEmpty: '暂无已完成的 Issue。已关闭但仍有任务运行或存在阻塞的 Issue 会保留在活动列表中。',
+  completedSyncOff: '暂无已完成的 Issue。尚未开启 GitHub 同步，Agent 空闲不会计为完成。',
+  completedNoMatches: '当前项目和搜索条件下没有已完成的 Issue。',
   unassignedSectionTitle: (n) => `未归属工作树 (${n})`,
   unassignedSectionDesc: '未关联或关联信息不明确的工作树会保留在此供排查。',
   unassignedReasonUnlinked: '未关联',
   unassignedReasonAmbiguous: '关联不明确',
   detachedSectionTitle: (n) => `未绑定工作树的 Agent (${n})`,
   detachedSectionDesc: '缺少 workspaceId 的 Agent 状态事件独立展示，不会误挂到 Issue。',
-  worktreeCount: (n) => `${n} 个工作树`,
-  agentCount: (n) => `${n} 个 Agent`,
-  lastObserved: '最近观测',
   statusBarText: (issues, attention, working, degraded) => {
     const suffix = degraded ? ' !' : ''
     if (attention > 0) return `Issues: ${issues} (${attention} 待处理)${suffix}`

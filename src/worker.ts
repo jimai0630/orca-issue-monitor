@@ -1,5 +1,8 @@
 import type { Disposable, JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { lstat } from 'node:fs/promises'
+import { artworkDirectory, artworkKeys, type AgentArtwork } from './domain/agent-artwork'
+import { runAgentAction } from './worker/agent-actions'
 import { ActivityTracker, type HostAgentListItem } from './domain/activity'
 import {
   reconcileSnapshot,
@@ -41,6 +44,7 @@ interface StoredAgentCache {
   version: 1
   savedAt: number
   agents: AgentRecord[]
+  dismissed?: [string, string][]
 }
 
 interface StoredWorkflowCache {
@@ -107,6 +111,8 @@ export class IssueMonitorWorkerController {
   private readonly disposables: Disposable[] = []
 
   private snapshot: MonitorSnapshot | null = null
+  private readonly agentArtwork: AgentArtwork[] = []
+  private actionPending = false
   private hostWorkspaces: HostWorkspaceRecord[] = []
   private hostProjects: HostProjectRecord[] = []
   private hostTruncated = false
@@ -152,6 +158,14 @@ export class IssueMonitorWorkerController {
   }
 
   async start(): Promise<void> {
+    // Check the bounded catalog once per load. Missing icons use the native fallback.
+    const localEntry = (path: string) => lstat(new URL('../' + path, import.meta.url)).catch(() => null)
+    if ((await localEntry('assets'))?.isDirectory() && (await localEntry(artworkDirectory))?.isDirectory()) {
+      const files = await Promise.all(artworkKeys.map((key) => localEntry(`${artworkDirectory}/${key}.png`)))
+      files.forEach((file, i) => {
+        if (file?.isFile() && file.size > 0 && file.size <= 512 * 1024) this.agentArtwork.push(artworkKeys[i])
+      })
+    }
     await this.loadSettings()
     await this.restoreCache()
 
@@ -184,6 +198,22 @@ export class IssueMonitorWorkerController {
           this.snapshot,
           input
         )
+      }),
+      this.orca.panels.handle('issues.agentAction', async (request, context) => {
+        const snapshot = this.snapshot
+        if (!snapshot || this.actionPending || this.inFlightRefresh) return 'changed'
+        this.actionPending = true
+        try {
+          return await runAgentAction(this.orca, snapshot, request,
+            () => !context.signal.aborted && !this.disposed && !this.inFlightRefresh &&
+              this.snapshot === snapshot,
+            async (records) => {
+              this.tracker.forgetRecords(records)
+              await this.publishSnapshot(this.rebuildSnapshotFromState(), true)
+            })
+        } finally {
+          this.actionPending = false
+        }
       }),
       this.orca.commands.register('issue-monitor.refresh', async () => {
         const next = await this.refresh('command')
@@ -279,7 +309,8 @@ export class IssueMonitorWorkerController {
         'agents' in cachedAgents &&
         Array.isArray((cachedAgents as unknown as StoredAgentCache).agents)
       ) {
-        this.tracker.restoreFromCache((cachedAgents as unknown as StoredAgentCache).agents)
+        const cache = cachedAgents as unknown as StoredAgentCache
+        this.tracker.restoreFromCache(cache.agents, cache.dismissed)
       }
       if (
         cachedWorkflow &&
@@ -294,6 +325,7 @@ export class IssueMonitorWorkerController {
       }
       if (isMonitorSnapshot(cachedSnap)) {
         this.snapshot = markSnapshotStale(cachedSnap)
+        this.snapshot.agentArtwork = this.agentArtwork
       }
     } catch {
       // Storage cache is purely best-effort
@@ -438,6 +470,8 @@ export class IssueMonitorWorkerController {
         })
       )
 
+      // A failed agent enumeration must not look like an authoritative empty list.
+      if (results.some((item) => !item.ok)) this.hostStatus = 'partial'
       for (const item of results) {
         if (item.ok && item.agents) {
           this.tracker.reconcileWorkspaceAgents(
@@ -449,8 +483,11 @@ export class IssueMonitorWorkerController {
           if (item.agents.length === 0 && item.ws.status) {
             this.tracker.applyWorkspaceStatusFallback(item.ws.id, item.ws.status, observedAt)
           }
-        } else if (item.ws.status) {
-          this.tracker.applyWorkspaceStatusFallback(item.ws.id, item.ws.status, observedAt)
+        } else {
+          this.tracker.reconcileWorkspaceAgents(item.ws.id, [], observedAt, false)
+          if (item.ws.status) {
+            this.tracker.applyWorkspaceStatusFallback(item.ws.id, item.ws.status, observedAt)
+          }
         }
       }
       return
@@ -497,7 +534,7 @@ export class IssueMonitorWorkerController {
       agentsByWorkspace.set(agent.workspaceId, list)
     }
 
-    return reconcileSnapshot({
+    const next = reconcileSnapshot({
       now: this.now(),
       hostWorkspaces: this.hostWorkspaces,
       hostProjects: this.hostProjects,
@@ -527,6 +564,8 @@ export class IssueMonitorWorkerController {
       previousSnapshot: this.snapshot,
       settings: this.settings
     })
+    if (this.agentArtwork.length) next.agentArtwork = this.agentArtwork
+    return next
   }
 
   private isUnavailable(snapshot: MonitorSnapshot): boolean {
@@ -568,7 +607,8 @@ export class IssueMonitorWorkerController {
         const agentCache: StoredAgentCache = {
           version: 1,
           savedAt: snapshot.generatedAt,
-          agents: this.tracker.getAll().slice(0, 200)
+          agents: this.tracker.getAll().slice(0, 200),
+          dismissed: this.tracker.getDismissed()
         }
         const workflowCache: StoredWorkflowCache = {
           version: 1,

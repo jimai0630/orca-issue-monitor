@@ -19,6 +19,12 @@ An Orca sidebar & status bar plugin for tracking GitHub issues across worktrees 
 
 ---
 
+## Agent controls
+
+Search by agent type, session name, branch, or linked PR (for example `PR #107`). Matching sessions are highlighted inside temporarily expanded groups. Clearing the search restores your usual view. Agent rows pair provider names with [icons from Orca](assets/agents/NOTICE.md) and fall back to native category icons when an image is missing. Open **…** to inspect the original name and worktree or return to a waiting conversation.
+
+**Verify & focus** rechecks the idle turn and focuses its terminal. Check it again in Orca before closing it manually. **Remove record** asks for separate confirmation and only updates the monitor's local list. Stale records are grouped by issue. An incomplete snapshot or changed target stops cleanup. See [agent controls and limitations](docs/agent-controls.md).
+
 ## Screenshots (100% Synthetic Data)
 
 | Dark Theme (English — Workflow Stages & PR Readiness) | Light Theme (简体中文 — Bilingual UI & Delivery Status) |
