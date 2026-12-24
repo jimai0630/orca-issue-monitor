@@ -103,8 +103,36 @@ export function buildSessionKey(params: {
 
 export class ActivityTracker {
   private readonly sessions = new Map<string, AgentRecord>()
+  // A removed, ended turn may still be returned by agents.list. Remember only
+  // that exact observation, never suppress a later turn on the same session.
+  private readonly dismissed = new Map<string, string>()
   private readonly paneOccupants = new Map<string, string>()
   private readonly terminalOccupants = new Map<string, string>()
+
+  getDismissed(): [string, string][] {
+    return [...this.dismissed]
+  }
+
+  forgetRecords(records: readonly AgentRecord[]): void {
+    // A stale row may already have lost its old terminal ID. Only remove
+    // occupancy mappings still owned by these exact records.
+    const forgotten = new Set(records.map((record) => record.sessionKey))
+    for (const occupants of [this.paneOccupants, this.terminalOccupants]) {
+      for (const [id, key] of occupants) {
+        if (forgotten.has(key)) occupants.delete(id)
+      }
+    }
+    for (const record of records) {
+      const key = record.sessionKey
+      if (record.live && record.turnEnded && record.rawState === 'done') {
+        this.dismissed.set(key, JSON.stringify([
+          record.workspaceId, record.terminalId, record.stateStartedAt
+        ]))
+        if (this.dismissed.size > 200) this.dismissed.delete(this.dismissed.keys().next().value!)
+      }
+      this.sessions.delete(key)
+    }
+  }
 
   applyEvent(event: RawAgentStatusEvent): EventApplyResult {
     const workspaceId = event.workspaceListId ?? event.workspaceId ?? null
@@ -129,6 +157,11 @@ export class ActivityTracker {
         ? event.mainAgent.stateStartedAt
         : event.receivedAt
     const { activityState, turnEnded } = mapRawAgentState(effectiveState, outcome)
+    if (effectiveState === 'done' && this.dismissed.get(sessionKey) ===
+      JSON.stringify([workspaceId, terminalId, stateStartedAt])) {
+      return { applied: false, reason: 'duplicate', sessionKey, paneReusedSessionKey: null }
+    }
+    this.dismissed.delete(sessionKey)
 
     const existing = this.sessions.get(sessionKey)
     if (existing) {
@@ -243,6 +276,9 @@ export class ActivityTracker {
         paneKey: null
       })
       seenKeys.add(sessionKey)
+      if (item.state === 'done' && this.dismissed.get(sessionKey) ===
+        JSON.stringify([workspaceId, terminalId, item.stateStartedAt])) continue
+      this.dismissed.delete(sessionKey)
 
       const existing = this.sessions.get(sessionKey)
       const { activityState, turnEnded } = mapRawAgentState(item.state, existing?.lastOutcome)
@@ -389,8 +425,10 @@ export class ActivityTracker {
     }
   }
 
-  restoreFromCache(records: readonly AgentRecord[]): void {
+  restoreFromCache(records: readonly AgentRecord[], dismissed: [string, string][] = []): void {
     this.sessions.clear()
+    this.dismissed.clear()
+    for (const [key, value] of dismissed.slice(-200)) this.dismissed.set(key, value)
     this.paneOccupants.clear()
     this.terminalOccupants.clear()
     for (const record of records) {

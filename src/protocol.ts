@@ -355,6 +355,16 @@ export interface MonitorSnapshot {
   settings: MonitorSettingsSnapshot
 }
 
+export interface AgentActionRequest {
+  action: 'locate-to-close' | 'remove' | 'clean-stale'
+  issueKey: string
+  targets: { sessionKey: string; revision: string }[]
+  confirmed: boolean
+}
+
+export type AgentActionResult =
+  | 'located' | 'removed' | 'changed' | 'incomplete' | 'unavailable'
+
 export interface NavigationDestination {
   kind: 'terminal' | 'workspace'
   workspaceId: string
@@ -413,6 +423,7 @@ declare module 'orca' {
       output: MonitorSnapshot
     }
     'issues.navigate': { input: NavigateRequest; output: NavigateResult }
+    'issues.agentAction': { input: AgentActionRequest; output: AgentActionResult }
   }
   interface PluginPanelEvents {
     'issues.updated': MonitorSnapshot
