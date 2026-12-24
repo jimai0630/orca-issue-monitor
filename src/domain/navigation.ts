@@ -34,6 +34,7 @@ async function listLiveWorkspaces(
 ): Promise<{ ok: true; workspaces: LiveWorkspaceSummary[] } | { ok: false; code: string }> {
   try {
     const res = await runtime.host.call('workspace.list')
+    if (res.truncated) return { ok: false, code: 'truncated' }
     return {
       ok: true,
       workspaces: res.workspaces.map((ws) => ({
@@ -54,8 +55,10 @@ async function listLiveTerminals(
   if (!runtime.host.has('terminal.list')) return null
   try {
     const res = await runtime.host.call('terminal.list', { workspaceId })
+    if (res.truncated) return null
     const map = new Map<string, string | null>()
     for (const term of res.terminals) {
+      if (map.has(term.id)) return null
       map.set(term.id, term.title ?? null)
     }
     return map
@@ -77,12 +80,20 @@ async function listLiveAgents(
     const ctx = await runtime.host.call('workspace.readContext')
     if (ctx && ctx.workspaceId === workspaceId) {
       const res = await runtime.host.call('agents.list')
-      return res.agents
+      return (await runtime.host.call('workspace.readContext'))?.workspaceId === workspaceId ? res.agents : null
     }
     return null
   } catch {
     return null
   }
+}
+
+export function uniqueLiveSession(agents: readonly HostAgentListItem[], sessionId: string) {
+  if (!sessionId.trim()) return null
+  const matches = agents.filter(a => a.sessionId === sessionId)
+  if (matches.length !== 1 || !matches[0].terminalId?.trim()) return null
+  const match = matches[0]
+  return agents.some(a => a !== match && a.terminalId === match.terminalId) ? null : match
 }
 
 async function focusVerifiedTerminal(
@@ -258,7 +269,7 @@ export async function resolveAndNavigate(
         }
       }
 
-      const exactSession = liveAgents.find((a) => a.sessionId === request.sessionId)
+      const exactSession = uniqueLiveSession(liveAgents, request.sessionId)
       if (!exactSession) {
         // Check if the previously known terminal now runs a DIFFERENT session (reused pane!)
         const occupant = request.terminalId
@@ -284,7 +295,7 @@ export async function resolveAndNavigate(
       }
 
       const liveTerminalId = exactSession.terminalId
-      if (!liveTerminalId || (liveTerminals && !liveTerminals.has(liveTerminalId))) {
+      if (!liveTerminalId || !liveTerminals?.has(liveTerminalId)) {
         return {
           status: 'stale',
           reason: 'terminal-missing',
@@ -297,24 +308,11 @@ export async function resolveAndNavigate(
       return focusVerifiedTerminal(runtime, liveWs, liveTerminalId, request.sessionId)
     }
 
-    // Explicit terminalId without sessionId
-    if (request.terminalId) {
-      if (liveTerminals && !liveTerminals.has(request.terminalId)) {
-        return {
-          status: 'stale',
-          reason: 'terminal-missing',
-          message: 'Target terminal is no longer open.',
-          fallbackWorkspaceId: liveWs.id,
-          fallbackWorkspaceName: liveWs.name
-        }
-      }
-      const occupant = liveAgents?.find((a) => a.terminalId === request.terminalId)
-      return focusVerifiedTerminal(
-        runtime,
-        liveWs,
-        request.terminalId,
-        occupant?.sessionId ?? null
-      )
+    // A terminal handle alone cannot prove that the original occupant is still there.
+    return {
+      status: 'stale', reason: 'session-missing',
+      message: 'Cannot verify the original session.', fallbackWorkspaceId: liveWs.id,
+      fallbackWorkspaceName: liveWs.name
     }
   }
 
@@ -363,31 +361,39 @@ export async function resolveAndNavigate(
     }
 
     const terminalTargets: NavigationDestination[] = []
+    let incomplete = issue.stale || liveWorktrees.length !== issue.worktrees.length
     for (const ws of liveWorktrees) {
       const [liveTerminals, liveAgents] = await Promise.all([
         listLiveTerminals(runtime, ws.id),
         listLiveAgents(runtime, ws.id)
       ])
-      if (liveAgents && liveAgents.length > 0) {
-        for (const agent of liveAgents) {
-          if (!agent.terminalId) continue
-          if (liveTerminals && !liveTerminals.has(agent.terminalId)) continue
-          const { activityState } = mapRawAgentState(agent.state)
-          const agentLabel = agent.title || agent.agent || 'Agent'
-          terminalTargets.push({
-            kind: 'terminal',
-            workspaceId: ws.id,
-            workspaceName: ws.name,
-            branch: ws.branch,
-            terminalId: agent.terminalId,
-            sessionId: agent.sessionId ?? null,
-            agentTitle: agentLabel,
-            activityState,
-            label: `${ws.name} · ${agentLabel}`
-          })
+      if (!liveAgents || !liveTerminals) {
+        incomplete = true
+        continue
+      }
+      for (const agent of liveAgents) {
+        if (!agent.sessionId || !agent.terminalId || !liveTerminals.has(agent.terminalId) ||
+            !uniqueLiveSession(liveAgents, agent.sessionId)) {
+          incomplete = true
+          continue
         }
+        const { activityState } = mapRawAgentState(agent.state)
+        const agentLabel = agent.title || agent.agent || 'Agent'
+        terminalTargets.push({
+          kind: 'terminal',
+          workspaceId: ws.id,
+          workspaceName: ws.name,
+          branch: ws.branch,
+          terminalId: agent.terminalId,
+          sessionId: agent.sessionId ?? null,
+          agentTitle: agentLabel,
+          activityState,
+          label: `${ws.name} · ${agentLabel}`
+        })
       }
     }
+    // Offer workspaces if enumerating even one of the linked destinations failed.
+    if (incomplete) terminalTargets.length = 0
 
     terminalTargets.sort((a, b) => {
       const aPrio = a.activityState ? activityPriority(a.activityState) : 0

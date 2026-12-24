@@ -185,3 +185,42 @@ describe('Live activity and attention state machine (Issue #3)', () => {
     assert.equal(summary.nextAction, 'jump-blocked')
   })
 })
+
+describe('Concurrent session discovery', () => {
+  const row = (sessionId: string, terminalId: string, stateStartedAt = 100) => ({
+    sessionId, terminalId, title: 'Codex', agent: 'codex', state: 'working' as const, stateStartedAt
+  })
+  const event = { workspaceId: 'w', paneKey: 'p', state: 'blocked' as const,
+    terminalId: 'new', sessionId: 'A', receivedAt: 120 }
+
+  test('older lists cannot move, replace or expire newer events', () => {
+    for (const list of [[], [row('A', 'old')], [row('B', 'new')]]) {
+      const tracker = new ActivityTracker()
+      tracker.applyEvent(event)
+      tracker.reconcileWorkspaceAgents('w', list, 110, true)
+      const current = tracker.getAll().filter(a => a.live)
+      assert.deepEqual(current.map(a => [a.sessionId, a.terminalId, a.rawState]), [['A', 'new', 'blocked']])
+    }
+  })
+
+  test('moving to a free terminal and reusing the old one is order independent', () => {
+    for (const reverse of [false, true]) {
+      const tracker = new ActivityTracker()
+      tracker.reconcileWorkspaceAgents('w', [row('A', 'old')], 100, true)
+      const rows = [row('A', 'new', 130), row('B', 'old', 130)]
+      tracker.reconcileWorkspaceAgents('w', reverse ? rows.reverse() : rows, 140, true)
+      assert.deepEqual(tracker.getAll().filter(a => a.live).map(a => a.terminalId).sort(), ['new', 'old'])
+    }
+  })
+
+  test('late events and lists cannot restore a dismissed turn, new turns can', () => {
+    const tracker = new ActivityTracker()
+    tracker.reconcileWorkspaceAgents('w', [{ ...row('A', 'new', 200), state: 'done' }], 210, true)
+    tracker.forgetRecords(tracker.getAll())
+    tracker.applyEvent(event)
+    tracker.reconcileWorkspaceAgents('w', [row('A', 'new')], 230, true)
+    assert.equal(tracker.getAll().length, 0)
+    tracker.applyEvent({ ...event, receivedAt: 240 })
+    assert.equal(tracker.getAll()[0].rawState, 'blocked')
+  })
+})

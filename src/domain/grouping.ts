@@ -444,12 +444,9 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     // Issue is marked completed ONLY when GitHub confirms closure, NO workflow blocker remains,
     // and NO active working/attention agent remains. A merged PR NEVER hides a workflow blocker!
     const completed =
-      bucket.completed ||
-      (github !== null &&
-        github.issueState === 'closed' &&
-        !github.hasRemainingWorkflowBlocker &&
-        !needsAttention &&
-        summary.counts.working === 0)
+      !needsAttention && summary.counts.working === 0 &&
+      !github?.hasRemainingWorkflowBlocker &&
+      (github ? github.issueState === 'closed' : bucket.completed)
 
     let nextAction: NextActionKind = summary.nextAction
     if (workflow?.pause) {

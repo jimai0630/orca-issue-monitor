@@ -1,4 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
+import { uniqueLiveSession } from '../domain/navigation'
 import { buildSessionKey, type HostAgentListItem } from '../domain/activity'
 import {
   agentTarget, canCleanRecords, hasCompleteHost, hasLiveIdentity, isEndedTurn, isRemovable, isStale
@@ -6,11 +7,9 @@ import {
 import type { AgentActionRequest, AgentActionResult, AgentRecord, MonitorSnapshot } from '../protocol'
 
 function matchesEndedTurn(agent: AgentRecord, rows: readonly HostAgentListItem[]) {
-  const matches = rows.filter((row) => row.sessionId === agent.sessionId ||
-    (agent.terminalId && row.terminalId === agent.terminalId))
-  return matches.length === 1 && matches[0].sessionId === agent.sessionId &&
-    matches[0].terminalId === agent.terminalId && matches[0].state === 'done' &&
-    matches[0].stateStartedAt === agent.stateStartedAt
+  const match = agent.sessionId && uniqueLiveSession(rows, agent.sessionId)
+  return !!match && match.terminalId === agent.terminalId && match.state === 'done' &&
+    match.stateStartedAt === agent.stateStartedAt
 }
 
 // The panel proposes identities, never a list of terminal handles to act on.

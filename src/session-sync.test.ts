@@ -1,0 +1,105 @@
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { buildSnapshot, completedSnapshot } from './fixtures/panel-fixtures'
+import {
+  SYNTHETIC_AGENTS_BY_WORKSPACE as agents, SYNTHETIC_BASE_TIME as base,
+  SYNTHETIC_CLI_WORKTREES as worktrees, SYNTHETIC_HOST_WORKSPACES as workspaces,
+  SYNTHETIC_PROJECTS as projects
+} from './fixtures/discovery-fixtures'
+import { activateWithOptions, deactivate } from './worker'
+
+const alpha = 'repo-alpha::/synthetic/wt/alpha-42-api'
+const beta = 'repo-beta::/synthetic/wt/beta-42'
+const context = { workspaceId: alpha, branch: 'test', displayName: 'A', terminals: [] }
+
+async function start() {
+  let online = true
+  const host = mockHost({
+    settings: { language: 'en', enableCliDiscovery: true },
+    results: {
+      'workspace.list': { workspaces, truncated: false },
+      'project.list': { projects },
+      'workspace.readContext': context,
+      'agents.list': ({ workspaceId }: { workspaceId?: string } = {}) => ({
+        agents: agents[workspaceId ?? beta] ?? []
+      }),
+      'statusBar.update': { ok: true }
+    }
+  })
+  const worker = await mountWorker({
+    default: orca => activateWithOptions(orca, {
+      now: () => base,
+      cliDiscoverer: async () => ({
+        status: online ? 'ok' : 'unavailable', worktrees: online ? worktrees : null,
+        truncated: false, omittedHosts: [], reason: online ? null : 'cli-not-found', observedAt: base
+      })
+    }), deactivate
+  }, { host })
+  return { host, worker, disconnect: () => { online = false } }
+}
+
+test('a changed focus cannot attach agents from another workspace', async () => {
+  const { host, worker } = await start()
+  try {
+    await worker.emit('workspace.changed', { context })
+    const snap = await worker.request('issues.snapshot')
+    assert.deepEqual(host.callsOf('agents.list').at(-1), { workspaceId: alpha })
+    assert.ok(snap.issues.find(i => i.repo === 'beta')?.agents.some(a => a.live && a.sessionId === 'sess-beta-42'))
+  } finally { await worker.deactivate() }
+})
+
+test('losing the CLI after a successful read marks cached links stale', async () => {
+  const { worker, disconnect } = await start()
+  try {
+    disconnect()
+    await worker.command('issue-monitor.refresh')
+    const snap = await worker.request('issues.snapshot')
+    assert.equal(snap.issues.length, 3)
+    assert.ok(snap.issues.every(i => i.stale && i.worktrees.every(w => w.stale)))
+  } finally { await worker.deactivate() }
+})
+
+test('new live requests override cached completion during partial discovery', () => {
+  for (const state of ['working', 'blocked', 'waiting'] as const) {
+    const snap = buildSnapshot({}, {
+      previousSnapshot: completedSnapshot(), cliStatus: 'partial', cliTruncated: true,
+      cliWorktrees: worktrees.filter(w => w.id !== beta)
+    }, { ...agents, [beta]: [{ ...agents[beta][0], state }] })
+    const issue = snap.issues.find(i => i.repo === 'beta')!
+    assert.equal(issue.completed, false)
+    assert.ok(issue.stale)
+    assert.equal(state === 'working' ? snap.workingIssueCount : snap.attentionIssueCount, 3)
+  }
+})
+
+test('an in-flight empty list cannot expire an event even in the same clock tick', async () => {
+  const { host, worker } = await start()
+  let release!: () => void
+  let entered!: () => void
+  const paused = new Promise<void>(resolve => { release = resolve })
+  const queried = new Promise<void>(resolve => { entered = resolve })
+  host.respond('agents.list', async ({ workspaceId }: { workspaceId: string }) => {
+    if (workspaceId === beta) {
+      entered()
+      await paused
+      return { agents: [] }
+    }
+    return { agents: agents[workspaceId] ?? [] }
+  })
+  try {
+    const refresh = worker.command('issue-monitor.refresh')
+    await queried
+    const event = worker.emit('agent.status.changed', {
+      workspaceId: beta, sessionId: 'sess-beta-42', paneKey: 'p', terminalId: 'term-beta-42',
+      state: 'blocked', receivedAt: base
+    })
+    await Promise.resolve()
+    release()
+    await Promise.all([refresh, event])
+    const snap = await worker.request('issues.snapshot')
+    const current = snap.issues.find(i => i.repo === 'beta')?.agents[0]
+    assert.ok(current?.live && !current.stale && current.activityState === 'blocked')
+  } finally {
+    release()
+    await worker.deactivate()
+  }
+})

@@ -134,6 +134,26 @@ export class ActivityTracker {
     }
   }
 
+  private dismissedTurn(key: string, workspaceId: string | null, startedAt: number): boolean {
+    const value = this.dismissed.get(key)
+    if (!value) return false
+    try {
+      const [workspace, , endedAt] = JSON.parse(value)
+      if (workspace === workspaceId && typeof endedAt === 'number' && startedAt <= endedAt) return true
+    } catch { /* Ignore malformed cache entries. */ }
+    this.dismissed.delete(key)
+    return false
+  }
+
+  private release(record: AgentRecord) {
+    if (record.terminalId && this.terminalOccupants.get(record.terminalId) === record.sessionKey) {
+      this.terminalOccupants.delete(record.terminalId)
+    }
+    if (record.paneKey && this.paneOccupants.get(record.paneKey) === record.sessionKey) {
+      this.paneOccupants.delete(record.paneKey)
+    }
+  }
+
   applyEvent(event: RawAgentStatusEvent): EventApplyResult {
     const workspaceId = event.workspaceListId ?? event.workspaceId ?? null
     const sessionId =
@@ -157,11 +177,9 @@ export class ActivityTracker {
         ? event.mainAgent.stateStartedAt
         : event.receivedAt
     const { activityState, turnEnded } = mapRawAgentState(effectiveState, outcome)
-    if (effectiveState === 'done' && this.dismissed.get(sessionKey) ===
-      JSON.stringify([workspaceId, terminalId, stateStartedAt])) {
+    if (this.dismissedTurn(sessionKey, workspaceId, stateStartedAt)) {
       return { applied: false, reason: 'duplicate', sessionKey, paneReusedSessionKey: null }
     }
-    this.dismissed.delete(sessionKey)
 
     const existing = this.sessions.get(sessionKey)
     if (existing) {
@@ -184,6 +202,9 @@ export class ActivityTracker {
       }
     }
 
+    if (existing && (existing.terminalId !== terminalId || (paneKey && existing.paneKey !== paneKey))) {
+      this.release(existing)
+    }
     let paneReusedSessionKey: string | null = null
     if (paneKey) {
       const priorKey = this.paneOccupants.get(paneKey)
@@ -228,7 +249,7 @@ export class ActivityTracker {
       sessionId,
       workspaceId,
       terminalId,
-      paneKey: paneKey ?? existing?.paneKey ?? null,
+      paneKey: paneKey ?? (existing?.terminalId === terminalId ? existing.paneKey : null),
       title: event.title ?? existing?.title ?? null,
       agentKind: existing?.agentKind ?? null,
       taskTitle: existing?.taskTitle ?? null,
@@ -259,50 +280,34 @@ export class ActivityTracker {
 
     const seenKeys = new Set<string>()
 
+    const updates = []
+    // First release all movers. A terminal can be reused in this same list,
+    // regardless of the order in which the host returned the occupants.
     for (const item of agents) {
-      const sessionId =
-        typeof item.sessionId === 'string' && item.sessionId.trim().length > 0
-          ? item.sessionId.trim()
-          : null
-      const terminalId =
-        typeof item.terminalId === 'string' && item.terminalId.trim().length > 0
-          ? item.terminalId.trim()
-          : null
-
-      const sessionKey = buildSessionKey({
-        sessionId,
-        workspaceId,
-        terminalId,
-        paneKey: null
-      })
+      const sessionId = item.sessionId?.trim() || null
+      const terminalId = item.terminalId?.trim() || null
+      const sessionKey = buildSessionKey({ sessionId, workspaceId, terminalId })
       seenKeys.add(sessionKey)
-      if (item.state === 'done' && this.dismissed.get(sessionKey) ===
-        JSON.stringify([workspaceId, terminalId, item.stateStartedAt])) continue
-      this.dismissed.delete(sessionKey)
-
+      if (this.dismissedTurn(sessionKey, workspaceId, item.stateStartedAt)) continue
       const existing = this.sessions.get(sessionKey)
-      const { activityState, turnEnded } = mapRawAgentState(item.state, existing?.lastOutcome)
-
-      // Preserve newer event timestamps if an event arrived slightly ahead of snapshot
-      if (
-        existing &&
-        existing.live &&
-        existing.stateStartedAt !== null &&
-        item.stateStartedAt < existing.stateStartedAt
-      ) {
-        this.sessions.set(sessionKey, {
-          ...existing,
-          workspaceId,
-          terminalId: terminalId ?? existing.terminalId,
-          title: item.title ?? existing.title,
-          agentKind: item.agent ?? existing.agentKind,
-          taskTitle: item.task?.title ?? existing.taskTitle,
-          stale: false,
-          detached: false
-        })
+      if (existing?.live && (existing.lastObservedAt > observedAt ||
+          item.stateStartedAt < (existing.stateStartedAt ?? 0))) {
+        if (existing.workspaceId === workspaceId && existing.terminalId === terminalId) {
+          this.sessions.set(sessionKey, {
+            ...existing, agentKind: existing.agentKind ?? item.agent,
+            title: existing.title ?? item.title, taskTitle: existing.taskTitle ?? item.task?.title ?? null
+          })
+        }
         continue
       }
+      const owner = terminalId && this.terminalOccupants.get(terminalId)
+      if (owner && owner !== sessionKey && (this.sessions.get(owner)?.lastObservedAt ?? 0) > observedAt) continue
+      if (existing && existing.terminalId !== terminalId) this.release(existing)
+      updates.push({ item, sessionKey, sessionId, terminalId, existing })
+    }
 
+    for (const { item, sessionKey, sessionId, terminalId, existing } of updates) {
+      const { activityState, turnEnded } = mapRawAgentState(item.state, existing?.lastOutcome)
       if (terminalId) {
         const priorKey = this.terminalOccupants.get(terminalId)
         if (priorKey && priorKey !== sessionKey) {
@@ -331,7 +336,7 @@ export class ActivityTracker {
         sessionId,
         workspaceId,
         terminalId,
-        paneKey: existing?.paneKey ?? null,
+        paneKey: existing?.terminalId === terminalId ? existing.paneKey : null,
         title: item.title ?? existing?.title ?? null,
         agentKind: item.agent ?? existing?.agentKind ?? null,
         taskTitle: item.task?.title ?? existing?.taskTitle ?? null,
@@ -351,16 +356,17 @@ export class ActivityTracker {
     // Reconcile sessions previously tied to this workspace that disappeared from a complete snapshot
     for (const [key, record] of this.sessions.entries()) {
       if (record.workspaceId !== workspaceId) continue
-      if (seenKeys.has(key)) continue
+      if (seenKeys.has(key) || (record.live && record.lastObservedAt > observedAt)) continue
       if (key.startsWith('ws-status:')) continue
 
       if (complete) {
+        this.release(record)
         this.sessions.set(key, {
           ...record,
           live: false,
           stale: true,
           terminalId: null,
-          activityState: record.paneReused ? 'unknown' : 'unknown'
+          activityState: 'unknown'
         })
       } else {
         this.sessions.set(key, {
@@ -409,12 +415,7 @@ export class ActivityTracker {
   markWorkspaceRemoved(workspaceId: string): void {
     for (const [key, record] of this.sessions.entries()) {
       if (record.workspaceId !== workspaceId) continue
-      if (record.paneKey && this.paneOccupants.get(record.paneKey) === key) {
-        this.paneOccupants.delete(record.paneKey)
-      }
-      if (record.terminalId && this.terminalOccupants.get(record.terminalId) === key) {
-        this.terminalOccupants.delete(record.terminalId)
-      }
+      this.release(record)
       this.sessions.delete(key)
     }
   }

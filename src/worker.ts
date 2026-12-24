@@ -145,6 +145,15 @@ export class IssueMonitorWorkerController {
   private workflowFeedPath = ''
   private ghPath = ''
   private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+  // Tickets distinguish overlapping requests even when the host clock hasn't advanced.
+  private readonly agentQueries = new Map<string, symbol>()
+
+  private beginAgentQuery(workspaceId: string) {
+    const ticket = Symbol()
+    this.agentQueries.set(workspaceId, ticket)
+    return () => !this.disposed && this.agentQueries.get(workspaceId) === ticket
+  }
+
   private inFlightRefresh: Promise<MonitorSnapshot> | null = null
   private disposed = false
 
@@ -229,6 +238,8 @@ export class IssueMonitorWorkerController {
       this.orca.events.on('agent.status.changed', async (payload) => {
         const result = this.tracker.applyEvent(payload)
         if (!result.applied) return
+        const id = payload.workspaceListId ?? payload.workspaceId
+        if (id) this.agentQueries.delete(id)
         const next = this.rebuildSnapshotFromState()
         await this.publishSnapshot(next, true)
       }),
@@ -238,6 +249,7 @@ export class IssueMonitorWorkerController {
       this.orca.events.on('workspace.removed', async (payload) => {
         const removedId = payload.workspaceListId ?? payload.workspaceId
         if (removedId) {
+          this.agentQueries.delete(removedId)
           this.tracker.markWorkspaceRemoved(removedId)
         }
         await this.refresh('workspace.removed')
@@ -388,8 +400,9 @@ export class IssueMonitorWorkerController {
       this.cliStatus = cliRes.status
       this.cliTruncated = cliRes.truncated
       this.omittedHosts = cliRes.omittedHosts
+      // Preserve prior associations through previousSnapshot, explicitly marked stale.
+      this.cliWorktrees = cliRes.worktrees
       if (cliRes.worktrees !== null) {
-        this.cliWorktrees = cliRes.worktrees
         this.lastCliSyncAt = cliRes.observedAt
       }
       if (cliRes.reason) {
@@ -461,18 +474,20 @@ export class IssueMonitorWorkerController {
     if (canQueryByWorkspace) {
       const results = await Promise.all(
         this.hostWorkspaces.map(async (ws) => {
+          const current = this.beginAgentQuery(ws.id)
           try {
             const res = await this.orca.host.call('agents.list', { workspaceId: ws.id })
-            return { ws, agents: res.agents as HostAgentListItem[], ok: true }
+            return { current, ws, agents: res.agents as HostAgentListItem[], ok: true }
           } catch {
-            return { ws, agents: null, ok: false }
+            return { current, ws, agents: null, ok: false }
           }
         })
       )
 
       // A failed agent enumeration must not look like an authoritative empty list.
-      if (results.some((item) => !item.ok)) this.hostStatus = 'partial'
+      if (results.some((item) => item.current() && !item.ok)) this.hostStatus = 'partial'
       for (const item of results) {
+        if (!item.current()) continue
         if (item.ok && item.agents) {
           this.tracker.reconcileWorkspaceAgents(
             item.ws.id,
@@ -509,11 +524,18 @@ export class IssueMonitorWorkerController {
     try {
       const ctx = await this.orca.host.call('workspace.readContext')
       if (!ctx?.workspaceId) return
-      const res = await this.orca.host.call('agents.list')
+      const current = this.beginAgentQuery(ctx.workspaceId)
+      const observedAt = this.now()
+      const scoped = this.orca.api.minor >= 10
+      const res = scoped
+        ? await this.orca.host.call('agents.list', { workspaceId: ctx.workspaceId })
+        : await this.orca.host.call('agents.list')
+      if (!scoped && (await this.orca.host.call('workspace.readContext'))?.workspaceId !== ctx.workspaceId) return
+      if (!current()) return
       this.tracker.reconcileWorkspaceAgents(
         ctx.workspaceId,
         res.agents,
-        this.now(),
+        observedAt,
         !this.hostTruncated
       )
       if (broadcast && this.snapshot) {
