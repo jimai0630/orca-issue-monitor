@@ -2,6 +2,24 @@
 
 All notable changes to `orca-issue-monitor` are documented in this file.
 
+## [0.4.0] — Unreleased
+
+### Panel and worker performance
+
+- Page long issue, agent, destination and workflow lists. Search counts include every matching session across pages. Closed histories are rendered on demand.
+- Limit concurrent workspace queries to eight. Batch ordinary panel notifications and cache writes over 60 ms. New requests for attention reach the panel immediately. Unchanged status bar text, tone and tooltip skip a host call.
+
+### Session controls and search (0.3.2 work)
+
+- Resolve missing provider artwork from a scoped live query. Distinguish same-name sessions by task, worktree or position and show the last observation time in history.
+- Separate exact Issue and PR lookups. Add `is:stale`, `is:waiting`, matching sessions only, and search across unassigned workspaces.
+- Allow a verified local worktree to be rechecked when the CLI omits an unrelated host. Keep removal local, confirmed and limited to visible targets.
+
+### Session reliability (0.3.1 work)
+
+- Protect live events during refresh, handle terminal moves independently of enumeration order, reject ambiguous focus targets and suppress late updates to dismissed turns.
+- Keep new work and pending requests visible even when cached Issue associations indicate completion. Mark cached links stale on CLI failure.
+
 ## [0.3.0] — Community Beta Release Candidate
 
 ### Added

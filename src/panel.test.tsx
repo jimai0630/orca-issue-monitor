@@ -976,3 +976,14 @@ test('a long history is paged and never offers removal of hidden rows', async ()
   assert.equal(panel.find({ text: 'Clear stale records' }), null)
   assert.deepEqual(panel.errors, [])
 })
+
+test('a structured Issue lookup works after a session-only search', async () => {
+  panel = await mount(panelModule, { locale: 'en-US',
+    host: mockHost({ requests: { 'issues.snapshot': () => buildSnapshot() } }) })
+  const field = { label: 'Search issues' }
+  await panel.type(field, 'Codex')
+  await panel.toggle({ label: 'Matching sessions only' })
+  await panel.type(field, '#43', { replace: true })
+  assert.ok(panel.find({ type: 'ListItem', text: /#43.*Audit retry/ }))
+  assert.deepEqual(panel.errors, [])
+})

@@ -8,7 +8,7 @@ An Orca sidebar & status bar plugin for tracking GitHub issues across worktrees 
 
 ---
 
-## Key Capabilities (`v0.3.0` — Community Beta)
+## Key Capabilities (`v0.4.0` development version)
 
 - **Zero-credential local preview (default)**: Groups Orca worktrees and live agents by canonical `(provider, host, owner/repo, issueNumber)` so equally numbered issues in different repositories or GitHub Enterprise hosts never collide.
 - **Accurate live activity & attention state machine**: Separates `blocked`, `waiting`, `working`, `idle`, and `unknown`, never treats a finished agent turn (`done`) as issue completion or PR readiness, detects reused panes, and recovers stale cache across worker restarts.
@@ -21,9 +21,9 @@ An Orca sidebar & status bar plugin for tracking GitHub issues across worktrees 
 
 ## Agent controls
 
-Search by agent type, session name, branch, or linked PR (for example `PR #107`). Matching sessions are highlighted inside temporarily expanded groups. Clearing the search restores your usual view. Agent rows pair provider names with [icons from Orca](assets/agents/NOTICE.md) and fall back to native category icons when an image is missing. Open **…** to inspect the original name and worktree or return to a waiting conversation.
+Use `#42` for an exact Issue number and `PR #107` for a linked pull request. Search for `is:stale` to inspect history or `is:waiting` for waiting and blocked sessions. **Matching sessions only** narrows text results to the matching rows. Long lists have page controls. Matching sessions are highlighted inside temporarily expanded groups. Clearing the search restores your usual view. Agent rows pair provider names with [icons from Orca](assets/agents/NOTICE.md) and fall back to native category icons when an image is missing. Open **…** to inspect the original name and worktree or return to a waiting conversation.
 
-**Verify & focus** rechecks the idle turn and focuses its terminal. Check it again in Orca before closing it manually. **Remove record** asks for separate confirmation and only updates the monitor's local list. Stale records are grouped by issue. An incomplete snapshot or changed target stops cleanup. See [agent controls and limitations](docs/agent-controls.md).
+**Verify & focus** rechecks the idle turn and focuses its terminal. Check it again in Orca before closing it manually. **Remove record** asks for separate confirmation and only updates the monitor's local list. Stale records are grouped by issue. A missing remote host still permits fresh verification of uniquely identified local worktrees. Truncation, changed identities or failed checks stop cleanup. See [agent controls and limitations](docs/agent-controls.md).
 
 ## Screenshots (100% Synthetic Data)
 
