@@ -890,3 +890,38 @@ test('repeated historical labels show distinct tasks and last-seen time', async 
   assert.ok(panel.find({ text: /1 个主机未返回/ }))
   assert.equal(panel.find({ type: 'Badge', text: '过期' }), null)
 })
+
+test('matching sessions only hides siblings, preserves cleanup boundaries and resets on clear', async () => {
+  const snap = agentMenuSnapshot()
+  panel = await mount(panelModule, { locale: 'zh-CN', theme: 'light',
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
+  const search = { label: '搜索 Issue' }
+  await panel.type(search, 'Old review 1')
+  await panel.toggle({ label: '仅看匹配会话' })
+  assert.ok(panel.find({ testId: 'session:old-1' }))
+  assert.equal(panel.find({ testId: 'session:old-0' }), null)
+  assert.equal(panel.find({ testId: 'session:gemini-1' }), null)
+  assert.equal(panel.find({ text: '清理过期记录' }), null)
+  await panel.type(search, 'is:waiting', { replace: true })
+  assert.ok(panel.find({ testId: 'session:sess-alpha-42-api' }))
+  assert.equal(panel.find({ testId: 'session:sess-alpha-42-tests' }), null)
+  await panel.type(search, '', { replace: true })
+  assert.ok(panel.find({ testId: 'session:gemini-1' }))
+  assert.equal(panel.find({ label: '仅看匹配会话' }), null)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('search exposes the second unassigned agent without changing issue counts', async () => {
+  const snap = buildSnapshot()
+  const ws = snap.unassignedWorkspaces[0]
+  ws.agents = [snap.issues[0].agents[0], {
+    ...snap.issues[0].agents[0], sessionKey: 'session:extra', title: 'Narrow result'
+  }]
+  panel = await mount(panelModule, { locale: 'en-US', theme: 'dark',
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
+  await panel.type({ label: 'Search issues' }, 'Narrow result')
+  assert.ok(panel.find({ text: /Narrow result/, type: 'ListItem' }))
+  assert.ok(panel.find({ testId: 'filter:all', text: /All\s*3/ }))
+  assert.equal(panel.find({ type: 'EmptyState', label: 'No matching issues' }), null)
+  assert.deepEqual(panel.errors, [])
+})

@@ -65,8 +65,12 @@ export function compactAgentName(agent: AgentRecord, issue?: IssueGroup): string
     .replace(/^[\s·:|/—–-]+|[\s·:|/—–-]+$/g, '').replace(/\s+/g, ' ')
 }
 
-export function agentMatchesSearch(agent: AgentRecord, issue: IssueGroup, query: string): boolean {
-  if (!query) return false
+export function agentMatchesSearch(agent: AgentRecord, issue: IssueGroup | undefined, query: string): boolean {
+  if (!query || /^(?:#|pr\s*#?\s*)\d+$/i.test(query)) return false
+  if (query === 'is:stale') return isStale(agent)
+  if (query === 'is:waiting') {
+    return !isStale(agent) && (agent.activityState === 'waiting' || agent.activityState === 'blocked')
+  }
   return [agent.agentKind, providerName(agent), agent.title, agent.taskTitle, compactAgentName(agent, issue)]
     .some((field) => field?.toLowerCase().includes(query))
 }

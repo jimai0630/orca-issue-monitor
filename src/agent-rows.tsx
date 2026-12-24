@@ -163,18 +163,20 @@ export function renderAgentRows(
   navigate: (request: NavigateRequest) => Promise<void>, recheck: () => Promise<void>,
   view: {
     matches?: ReadonlySet<string>
+    onlyMatches: boolean
     staleView: { open: boolean; onChange: (open: boolean) => void }
     refreshing: boolean
   }
 ) {
-  const active = issue.agents.filter((a) => !isStale(a))
-  const old = issue.agents.filter(isStale)
+  const visible = view.onlyMatches ? issue.agents.filter(a => view.matches?.has(a.sessionKey)) : issue.agents
+  const active = visible.filter(a => !isStale(a))
+  const old = visible.filter(isStale)
   const hostReady = hasCompleteHost(snap) && !issue.stale
   const completeGroup = canCleanRecords(snap, issue, old)
   const health = snap.sourceHealth
   const reason = health.cliTruncated || health.hostTruncated ? m.agent.truncated :
     health.omittedHosts.length ? m.agent.omitted(health.omittedHosts.length) : ''
-  const canBatch = completeGroup && old.length > 1 &&
+  const canBatch = completeGroup && old.length > 1 && old.length === issue.agents.filter(isStale).length &&
     old.every((agent) => isRemovable(agent) && (!view.matches || view.matches.has(agent.sessionKey)))
   const selected = read(selection)
   const choice = selected?.issueKey === issue.canonicalKey ? selected : null

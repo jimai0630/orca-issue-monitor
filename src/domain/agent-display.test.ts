@@ -50,7 +50,7 @@ describe('Agent identity, compact names and expanded Issue search', () => {
     assert.equal(search('fix/issue-42-sync'), 1)
     assert.equal(search('PR #101'), 2)
     assert.equal(search('pr101', 'acme/beta'), 0)
-    assert.equal(search('#101'), 2)
+    assert.equal(search('#101'), 0) // PR numbers require an explicit PR query
     assert.equal(search('#42'), 2)
     assert.equal(search('Gemini CLI', 'all', agentMenuSnapshot()), 1)
     assert.equal(search('⠋ alpha-42-api', 'all', agentMenuSnapshot()), 1)
@@ -62,4 +62,18 @@ describe('Agent identity, compact names and expanded Issue search', () => {
     beta.github!.ambiguousPrs = [{ ...beta.github!.matchedPrs[0], number: 910 }]
     assert.equal(search('PR #910', 'all', remote), 0)
   })
+})
+
+test('structured identifiers cannot match longer numbers, PRs or unrelated agent titles', () => {
+  const issue = agentMenuSnapshot().issues[0]
+  const issues = [1, 10, 100, 42].map(number => ({
+    ...issue, number, canonicalKey: 'k' + number, title: 'see #1 and PR #1',
+    localReadiness: { ...issue.localReadiness, existingPrNumbers: number === 42 ? [11] : [] }
+  }))
+  const find = (search: string) => selectVisibleIssues(issues, { search, project: 'all' })
+  assert.deepEqual(find('#1').active.map(i => i.number), [1])
+  assert.deepEqual(find('PR #11').active.map(i => i.number), [42])
+  assert.equal(find('PR #1').totalMatching, 0)
+  assert.equal(find('is:stale').matchingSessions.get('k1')?.size, 2)
+  assert.equal(find('is:waiting').matchingSessions.get('k1')?.size, 1)
 })

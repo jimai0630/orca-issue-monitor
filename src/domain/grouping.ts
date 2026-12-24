@@ -570,7 +570,8 @@ export function selectVisibleIssues(
 ): FilteredIssuesResult {
   const projectFilter = query.project.trim()
   const rawSearch = query.search.trim().toLowerCase()
-  const numericSearch = rawSearch.startsWith('#') ? rawSearch.slice(1) : rawSearch
+  const issueNumber = /^#(\d+)$/.exec(rawSearch)
+  const prNumber = /^pr\s*#?\s*(\d+)$/.exec(rawSearch)
   const matchingSessions = new Map<string, Set<string>>()
 
   const matched = issues.filter((issue) => {
@@ -578,6 +579,7 @@ export function selectVisibleIssues(
       return false
     }
     if (!rawSearch) return true
+    if (issueNumber) return issue.number === Number(issueNumber[1])
 
     const hits = issue.agents.filter((agent) => agentMatchesSearch(agent, issue, rawSearch))
     if (hits.length) {
@@ -585,14 +587,14 @@ export function selectVisibleIssues(
       return true
     }
 
+    if (rawSearch === 'is:waiting' || rawSearch === 'is:stale') return false
     const relatedPrs = issue.github?.matchedPrs ?? []
     const prNumbers = [
       ...issue.worktrees.flatMap((wt) => wt.pullRequests.map((pr) => pr.number)),
       ...issue.localReadiness.existingPrNumbers,
       ...relatedPrs.map((pr) => pr.number)
     ]
-    const prQuery = /^pr\s*#?\s*(\d+)$/i.exec(rawSearch)
-    if (prQuery && prNumbers.includes(Number(prQuery[1]))) return true
+    if (prNumber) return prNumbers.includes(Number(prNumber[1]))
     const haystack = [
       issue.repoFullName,
       issue.host,
@@ -608,11 +610,7 @@ export function selectVisibleIssues(
       .join(' ')
       .toLowerCase()
 
-    if (haystack.includes(rawSearch)) return true
-    if (numericSearch && /^\d+$/.test(numericSearch) && String(issue.number) === numericSearch) {
-      return true
-    }
-    return false
+    return haystack.includes(rawSearch)
   })
 
   const sorted = sortIssuesAttentionFirst(matched)

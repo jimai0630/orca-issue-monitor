@@ -23,12 +23,13 @@ import {
   set,
   Skeleton,
   Stack,
+  Switch,
   Text,
   update,
   type PanelContext,
   type Tone
 } from 'orca'
-import { isStale } from './domain/agent-display'
+import { agentMatchesSearch, isStale } from './domain/agent-display'
 import { dismissAgentMenu, reconcileAgentMenu, renderAgentIdentity, renderAgentRows } from './agent-rows'
 import { selectVisibleIssues } from './domain/grouping'
 import { getMessages, resolveLocale, type Messages } from './i18n'
@@ -53,6 +54,7 @@ const snapshotAtom = atom<MonitorSnapshot | null>(null)
 const refreshingAtom = atom<boolean>(false)
 const loadErrorAtom = atom<string | null>(null)
 const searchAtom = atom<string>('')
+const onlyMatchesAtom = atom(false)
 const projectFilterAtom = atom('issueMonitor.projectFilter', 'all', { persist: 'plugin' })
 const statusFilterAtom = atom<StatusTab>('all')
 const sourceNoticeOpenAtom = atom<boolean>(false)
@@ -164,7 +166,12 @@ function setSearch(value: string): void {
     set(searchDisclosureAtom, {})
     dismissAgentMenu()
   }
+  if (!value.trim()) set(onlyMatchesAtom, false)
   set(searchAtom, value)
+}
+
+function onlyMatchingSessions() {
+  return read(onlyMatchesAtom) || /^is:(waiting|stale)$/i.test(read(searchAtom).trim())
 }
 
 function disclosure(key: string, initial: boolean) {
@@ -652,7 +659,7 @@ function renderIssueCard(issue: IssueGroup, matches: Set<string> | undefined, m:
           <Stack gap="xs">
             {issue.agents.length > 0 ? <Separator /> : null}
             {renderAgentRows(issue, snap, m, runNavigate, () => fetchSnapshot(true), {
-              matches, staleView, refreshing: read(refreshingAtom)
+              matches, onlyMatches: onlyMatchingSessions(), staleView, refreshing: read(refreshingAtom)
             })}
           </Stack>
         ) : null}
@@ -737,6 +744,25 @@ export default function IssueMonitorPanel() {
     ? selectVisibleIssues(snap.issues, { project: safeProjectValue, search })
     : { active: [], completed: [], matchingSessions: new Map<string, Set<string>>(), totalMatching: 0 }
 
+  const query = search.trim().toLowerCase()
+  const onlyMatches = onlyMatchingSessions()
+  if (onlyMatches) {
+    const hasHits = (i: IssueGroup) => filtered.matchingSessions.has(i.canonicalKey)
+    filtered.active = filtered.active.filter(hasHits)
+    filtered.completed = filtered.completed.filter(hasHits)
+  }
+  const outsideProject = safeProjectValue === 'all' && statusFilter === 'all'
+  const unassigned = (snap?.unassignedWorkspaces ?? []).flatMap(ws => {
+    if (!query) return [ws]
+    if (!outsideProject) return []
+    const agents = ws.agents.filter(a => agentMatchesSearch(a, undefined, query))
+    return agents.length ? [{ ...ws, agents }] : []
+  })
+  const detached = (snap?.detachedAgents ?? []).filter(a =>
+    !query || (outsideProject && agentMatchesSearch(a, undefined, query)))
+  const hasOtherHits = query && (unassigned.length || detached.length)
+  const unassignedView = disclosure('unassigned', !!query || !!snap?.settings.showUnassignedByDefault)
+  const detachedView = disclosure('detached', !!query)
   const completedView = disclosure('completed',
     (filtered.active.length === 0 && filtered.completed.length > 0) ||
     filtered.completed.some((issue) => filtered.matchingSessions.has(issue.canonicalKey)))
@@ -950,6 +976,12 @@ export default function IssueMonitorPanel() {
         </Box>
       ) : null}
 
+      {query && !/^is:(waiting|stale)$/.test(query) &&
+        (filtered.matchingSessions.size > 0 || read(onlyMatchesAtom)) ? (
+        <Switch label={m.agent.onlyMatches} checked={read(onlyMatchesAtom)}
+          onChange={(value) => { dismissAgentMenu(); set(onlyMatchesAtom, value) }} />
+      ) : null}
+
       {snap && !snap.loading ? (
         <Collapsible
           title={m.completedSectionTitle(filtered.completed.length)}
@@ -983,7 +1015,7 @@ export default function IssueMonitorPanel() {
           </Text>
           <Skeleton shape="block" lines={3} label={m.loadingTitle} />
         </Stack>
-      ) : snap.issues.length === 0 ? (
+      ) : hasOtherHits && !visibleActive.length ? null : snap.issues.length === 0 ? (
         <EmptyState icon="bug" title={m.emptyTitle} description={m.emptyBody} />
       ) : visibleActive.length === 0 &&
         (statusFilter !== 'all' || filtered.completed.length === 0) ? (
@@ -1010,14 +1042,14 @@ export default function IssueMonitorPanel() {
         </Stack>
       )}
 
-      {snap && snap.unassignedWorkspaces.length > 0 ? (
+      {snap && unassigned.length > 0 ? (
         <Collapsible
-          title={m.unassignedSectionTitle(snap.unassignedWorkspaces.length)}
+          title={m.unassignedSectionTitle(unassigned.length)}
           description={m.unassignedSectionDesc}
-          defaultOpen={snap.settings.showUnassignedByDefault}
+          open={unassignedView.open} onChange={unassignedView.onChange}
         >
           <Stack gap="xs">
-            {snap.unassignedWorkspaces.map((ws) => {
+            {unassignedView.open ? unassigned.map((ws) => {
               const topAgent = ws.agents[0]
               return (
                 <Card key={ws.workspaceId}>
@@ -1050,22 +1082,30 @@ export default function IssueMonitorPanel() {
                         {m.openWorkspaceAction}
                       </Button>
                     </Row>
+                    {query ? (
+                      <List label={m.agent.matches(ws.agents.length)}>
+                        {ws.agents.map(a => {
+                          const { icon, label } = renderAgentIdentity(a, m, snap)
+                          return <ListItem key={a.sessionKey} icon={icon}>{label}</ListItem>
+                        })}
+                      </List>
+                    ) : null}
                   </Stack>
                 </Card>
               )
-            })}
+            }) : null}
           </Stack>
         </Collapsible>
       ) : null}
 
-      {snap && snap.detachedAgents.length > 0 ? (
+      {snap && detached.length > 0 ? (
         <Collapsible
-          title={m.detachedSectionTitle(snap.detachedAgents.length)}
+          title={m.detachedSectionTitle(detached.length)}
           description={m.detachedSectionDesc}
-          defaultOpen={false}
+          open={detachedView.open} onChange={detachedView.onChange}
         >
-          <List label={m.detachedSectionTitle(snap.detachedAgents.length)}>
-            {snap.detachedAgents.map((agent) => {
+          <List label={m.detachedSectionTitle(detached.length)}>
+            {detachedView.open ? detached.map((agent) => {
               const { icon, label } = renderAgentIdentity(agent, m, snap)
               return (
                 <ListItem key={agent.sessionKey} icon={icon}>
@@ -1077,7 +1117,7 @@ export default function IssueMonitorPanel() {
                   </Row>
                 </ListItem>
               )
-            })}
+            }) : null}
           </List>
         </Collapsible>
       ) : null}

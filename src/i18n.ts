@@ -15,6 +15,7 @@ import type {
 } from './protocol'
 
 const agentEnglish = {
+  onlyMatches: 'Matching sessions only',
   more: 'Actions', detail: 'Details', verify: 'Recheck', remove: 'Remove record',
   clear: 'Clear stale records', stale: 'Stale', conversation: 'Open conversation',
   confirmLocate: 'Verify & focus', confirmRemove: 'Remove locally',
@@ -43,6 +44,7 @@ const agentEnglish = {
 }
 
 const agentChinese: typeof agentEnglish = {
+  onlyMatches: '仅看匹配会话',
   more: '操作', detail: '详情', verify: '重新检测', remove: '移除记录',
   clear: '清理过期记录', stale: '过期', conversation: '去原对话',
   confirmLocate: '核验并定位', confirmRemove: '仅移除记录',
