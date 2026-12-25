@@ -1,35 +1,212 @@
+import type { IssueCategory, IssueReason } from './domain/issue-status'
 import type {
   ActivityState,
+  GitHubCiState,
+  GitHubDeliveryPhase,
+  GitHubErrorKind,
+  GitHubPrState,
   LanguageSetting,
+  LocalPrReadinessReason,
+  LocalPrReadinessState,
   NextActionKind,
   ResolvedLocale,
-  SourceStatus
+  WorkflowPauseKind,
+  WorkflowStageKind
 } from './protocol'
 
+const dataEnglish = {
+  updated: 'Updated', lastUpdate: 'Last update', unknown: 'Time unknown', failed: 'Update failed',
+  stale: 'Out of date', hostError: 'Host unavailable', partial: 'Partial data', githubGap: 'GitHub partial',
+  githubError: 'GitHub unverified', cliError: 'Links unavailable', syncing: 'Updating…',
+  sync: (on: boolean): string => on ? 'GitHub sync on · Read only' : 'GitHub sync off',
+  manage: 'Manage', settings: 'Sync settings', back: 'Back to status',
+  allHosts: 'Changes apply to all hosts and projects, including those outside the current filters.',
+  read: 'Read'
+}
+const dataChinese: typeof dataEnglish = {
+  updated: '更新于', lastUpdate: '上次更新', unknown: '时间未知', failed: '更新失败',
+  stale: '数据过期', hostError: '主机读取失败', partial: '覆盖不全', githubGap: 'GitHub 部分未核实',
+  githubError: 'GitHub 未核实', cliError: '关联读取失败', syncing: '更新中…',
+  sync: on => on ? 'GitHub 同步已开启 · 只读' : 'GitHub 同步已关闭',
+  manage: '管理设置', settings: '同步设置', back: '返回数据状态',
+  allHosts: '设置对全部主机和项目生效，不受当前筛选限制。',
+  read: '已读取'
+}
+
+const hostEnglish = {
+  filter: 'Host', all: 'All hosts', local: 'Local', unknownHost: 'Unassigned host',
+  readOnly: 'Read only', lastSeen: 'Last seen', noCoverage: 'No current workspace data',
+  missing: 'The local snapshot does not cover this host. Its connection status is unknown.',
+  agents: (n: number) => `${n} agent${n === 1 ? '' : 's'}`,
+  counts: (n: number) => `${n} hosts`, omitted: (n: number) => `${n} not covered`,
+  folders: (n: number) => `${n} agents in folder workspaces`,
+  unmatched: (n: number) => `${n} agents without a verified worktree`,
+  missingAgents: 'Agent list unavailable', back: 'All hosts',
+  state: { paired: 'Read', partial: 'Partial', unavailable: 'Read unavailable', local: 'Local data', visible: 'Connection unknown', omitted: 'Not covered',
+    truncated: 'Truncated', unknown: 'Status unknown' }
+}
+
+const hostChinese: typeof hostEnglish = {
+  filter: '主机', all: '全部主机', local: '本机', unknownHost: '主机未识别',
+  readOnly: '只读', lastSeen: '上次观测', noCoverage: '暂无当前工作区数据',
+  missing: '本机快照未覆盖此主机，无法判断是否在线。',
+  agents: n => `${n} Agent`,
+  counts: n => `${n} 台主机`, omitted: n => `${n} 台未覆盖`,
+  folders: n => `${n} 个 Agent 在文件夹工作区`,
+  unmatched: n => `${n} 个 Agent 未匹配工作树`,
+  missingAgents: 'Agent 列表不可用', back: '全部主机',
+  state: { paired: '已读取', partial: '部分覆盖', unavailable: '本次读取失败', local: '本机可读', visible: '连接未知', omitted: '未覆盖', truncated: '已截断', unknown: '状态未知' }
+}
+
+const agentEnglish = {
+  states: { running: 'Running', waiting: 'Waiting', completed: 'Completed', failed: 'Failed', idle: 'Idle', stale: 'Expired' },
+  previous: 'Previous', next: 'Next',
+  onlyMatches: 'Matching sessions only',
+  actions: 'Session actions', detail: 'Details', hideDetail: 'Hide details', verify: 'Recheck',
+  locate: 'Focus original session', remove: 'Remove only the monitor record', removeOld: 'Remove only the old monitor record',
+  undo: 'Undo', hideUndo: 'Dismiss removal notice', removedOne: 'Removed from monitor',
+  expired: 'Undo is no longer available.',
+  clear: 'Clear stale records', stale: 'Stale', conversation: 'Open conversation',
+  finished: 'Ended', confirmRemove: 'Remove locally',
+  localOnly: 'Only the local list changes. Terminals and Orca history stay intact.',
+  matches: (n: number) => n === 1 ? '1 matching session' : `${n} matching sessions`,
+  omitted: (n: number) => n === 1 ? '1 host did not respond.' : `${n} hosts did not respond.`,
+  truncated: 'The source list was truncated.',
+  cleanupPaused: 'Removal paused. Check the source status above and refresh.',
+  refreshFromTop: 'Incomplete data. Use Refresh at the top to check again.',
+  ended: 'Turn ended. The terminal may still be open.',
+  counts: (trees: number, live: number, stale: number) =>
+    `${trees} ${trees === 1 ? 'worktree' : 'worktrees'} · ${live} live · ${stale} stale`,
+  findRemote: 'Find read-only session',
+  remoteGuide: 'This snapshot cannot open a session here. In Orca, select the host, project and worktree below. Names alone cannot identify the session.',
+  compareHint: 'Use Copy Orca Session ID on a candidate. Paste here and press Enter to compare locally.',
+  compareLabel: 'Check Orca session ID',
+  match: 'Exact session ID match for this snapshot.',
+  mismatch: 'Different session ID.',
+  unverified: 'Cannot verify. Check the full ID and snapshot age.',
+  remoteExpired: 'Session identity is missing or out of date. Refresh the snapshot before checking.',
+  noIdentity: 'Cannot verify this session. Refresh or check the worktree.',
+  reused: 'This pane now belongs to another session. Only the old record can be removed.',
+  missing: 'The session was not found in the latest agent list.',
+  pending: 'Session status has not been verified. Recheck before removing records.',
+  terminal: 'Terminal', unknown: 'Unknown agent', workspace: 'Workspace status',
+  located: 'Original session focused.',
+  removed: 'Record removed from the monitor. No terminal was closed.',
+  changed: 'Session or status changed. Recheck before continuing.',
+  incomplete: 'Incomplete data. Refresh and try again.',
+  unavailable: 'Orca could not verify the target or perform the action. Try refreshing.',
+  fullTitle: 'Original name', branch: 'Branch', type: 'Type', observed: 'Last seen',
+  confirmCount: (n: number) => `Remove ${n} ${n === 1 ? 'record' : 'records'}?`
+}
+
+const agentChinese: typeof agentEnglish = {
+  states: { running: '运行中', waiting: '待确认', completed: '已完成', failed: '执行失败', idle: '空闲', stale: '已过期' },
+  previous: '上一页', next: '下一页',
+  onlyMatches: '仅看匹配会话',
+  actions: '会话操作', detail: '详情', hideDetail: '收起详情', verify: '重新检测',
+  locate: '定位原会话', remove: '仅移除监控记录', removeOld: '仅移除旧监控记录',
+  undo: '撤销', hideUndo: '收起移除提示', removedOne: '已移除监控记录',
+  expired: '这次移除已无法撤销。',
+  clear: '清理过期记录', stale: '过期', conversation: '去原对话',
+  finished: '已结束', confirmRemove: '仅移除记录',
+  localOnly: '只移除面板记录，终端和 Orca 会话历史保持不变。',
+  matches: (n) => `匹配 ${n} 个会话`,
+  omitted: (n) => `${n} 个主机未返回数据。`,
+  truncated: '返回的列表已截断。',
+  cleanupPaused: '数据不全，暂停移除。请查看顶部状态并刷新。',
+  refreshFromTop: '数据不全，请先点顶部刷新，再移除旧记录。',
+  ended: '回合已结束，终端可能仍处于打开状态。',
+  counts: (trees, live, stale) => `${trees} 工作树 · 有效 ${live} · 过期 ${stale}`,
+  findRemote: '查找只读会话',
+  remoteGuide: '只读快照无法直接跳转。请在 Orca 中依次找主机、项目和工作树，不能只按名称认定会话。',
+  compareHint: '在候选会话上复制 Orca 会话 ID，粘贴后回车，仅在本机核对。',
+  compareLabel: '核对 Orca 会话 ID',
+  match: '会话 ID 与这次快照完全匹配。',
+  mismatch: '会话 ID 不匹配。',
+  unverified: '无法核实，请检查完整 ID 和快照时效。',
+  remoteExpired: '会话身份缺失或快照已过期，请刷新快照后再核对。',
+  noIdentity: '无法核实会话身份，请刷新或前往工作树核对。',
+  reused: '窗格已复用，仅可移除旧记录。',
+  missing: '最近一次 Agent 列表中没有找到原会话。',
+  pending: '尚未核实会话状态，请重新检测后再移除记录。',
+  terminal: '普通终端', unknown: '未知 Agent', workspace: '工作树状态',
+  located: '已定位原会话。',
+  removed: '已从面板移除记录，未关闭终端。',
+  changed: '会话或状态已变化，请重新检测后再操作。',
+  incomplete: '数据不完整，请刷新后重试。',
+  unavailable: 'Orca 无法核实目标或执行操作，请刷新后重试。',
+  fullTitle: '原名称', branch: '分支', type: '类型', observed: '最近观测',
+  confirmCount: (n) => `移除 ${n} 条记录？`
+}
+
 export interface Messages {
+  data: typeof dataEnglish
+  host: typeof hostEnglish
+  agent: typeof agentEnglish
   panelTitle: string
   refresh: string
   refreshing: string
   searchLabel: string
   searchPlaceholder: string
+  queryFilters: string
+  resetScope: string
+  collapseFilters: string
+  removeFilter: (name: string, value: string) => string
   projectFilterLabel: string
   allProjects: string
+  allProjectsWithCount: (count: number) => string
+  issueStates: Record<IssueCategory, string>
+  githubCoverage: (fresh: number, total: number, unavailable: number, expired: number) => string
+  githubScope: string
+  prSource: { linked: string; registered: string; approved: string; review: string; none: string }
+  githubToggle: (enabled: boolean) => string
+  githubSettingError: string
+  githubIssue: (closed: boolean) => string
+  issueReasons: Record<IssueReason, string>
+  unknownCount: (count: number) => string
+  workflowSource: string
+  statusFilterLabels: {
+    all: string
+    start: string
+    attention: string
+    progress: string
+    merge: string
+    completed: string
+  }
+  statusFilterTooltips: {
+    all: string
+    start: string
+    attention: string
+    progress: string
+    merge: string
+    completed: string
+  }
+  sourceStatusTooltip: string
+  compactWorktreeAgentSummary: (worktrees: number, totalAgents: number) => string
+  runningCount: (count: number) => string
+  stepperTooltip: string
+  noMatchingTabBody: string
   languageToggleLabel: string
-  summaryUniqueIssues: (count: number) => string
-  summaryAttention: (count: number) => string
-  summaryWorking: (count: number) => string
-  stageLabel: string
-  stageLocalPreview: string
-  activityLabel: string
+  stageNames: Record<WorkflowStageKind, string>
+  revisionBadge: (rev: number) => string
+  reviewRoundsBadge: (rounds: number) => string
+  pauseKindNames: Record<Exclude<WorkflowPauseKind, 'none'>, string>
+  jumpConversationAction: string
+  noPanelApprovalHint: string
+  stageHistoryTitle: (activeCount: number, supersededCount: number) => string
+  activeRunHeading: (label: string) => string
+  supersededRunHeading: (label: string, replacedBy: string | null) => string
+  supersededBadge: string
+  readinessLabel: string
+  readinessStates: Record<LocalPrReadinessState, string>
+  readinessReasons: Record<LocalPrReadinessReason, string>
+  unverifiedChecksLabel: (checks: readonly string[]) => string
+  existingPrDistinctNote: (prNumbers: readonly number[]) => string
   activityNames: Record<ActivityState, string>
-  nextActionLabel: string
   nextActions: Record<NextActionKind, string>
-  turnEndedHint: string
   concurrentWorkHint: (workingCount: number) => string
   staleBadge: string
   paneReusedBadge: string
-  sourceFreshnessLabel: string
-  sourceStatusNames: Record<SourceStatus, string>
   degradedCliTitle: string
   degradedCliBody: string
   degradedCliDisabledTitle: string
@@ -38,6 +215,17 @@ export interface Messages {
   degradedPartialBody: string
   degradedHostTitle: string
   degradedHostBody: string
+  degradedWorkflowTitle: string
+  degradedWorkflowBody: (reason: string | null, unsupportedVersions: readonly (string | number)[]) => string
+  degradedGitHubTitle: string
+  degradedGitHubBody: (errorKind: GitHubErrorKind | null) => string
+  deliveryLabel: string
+  deliveryPhases: Record<GitHubDeliveryPhase, string>
+  prStateNames: Record<GitHubPrState, string>
+  ciStateNames: Record<GitHubCiState, string>
+  ambiguousPrHint: (prNumbers: readonly number[]) => string
+  mergedBlockerWarning: string
+  multiplePrsSummary: (count: number) => string
   loadingTitle: string
   loadingBody: string
   emptyTitle: string
@@ -60,34 +248,141 @@ export interface Messages {
     'permission-denied': string
   }
   completedSectionTitle: (count: number) => string
+  completedEmpty: string
+  completedSyncOff: string
+  completedNoMatches: string
   unassignedSectionTitle: (count: number) => string
   unassignedSectionDesc: string
   unassignedReasonUnlinked: string
   unassignedReasonAmbiguous: string
   detachedSectionTitle: (count: number) => string
   detachedSectionDesc: string
-  worktreeCount: (count: number) => string
-  agentCount: (count: number) => string
-  lastObserved: string
   statusBarText: (uniqueIssues: number, attention: number, working: number, degraded: boolean) => string
   statusBarTooltip: (uniqueIssues: number, attention: number, working: number, degraded: boolean) => string
 }
 
 const EN: Messages = {
+  data: dataEnglish,
+  host: hostEnglish,
+  agent: agentEnglish,
   panelTitle: 'Issue Monitor',
   refresh: 'Refresh',
   refreshing: 'Refreshing…',
   searchLabel: 'Search issues',
-  searchPlaceholder: 'Repo, #number, or title…',
+  searchPlaceholder: 'Issue, session, PR',
+  queryFilters: 'Filter',
+  resetScope: 'Reset',
+  collapseFilters: 'Done',
+  removeFilter: (name, value) => `Remove filter · ${name} · ${value}`,
   projectFilterLabel: 'Project',
   allProjects: 'All projects',
+  allProjectsWithCount: (count) => `All projects (${count})`,
+  issueStates: {
+    attention: 'Needs attention', progress: 'In progress', merge: 'Ready to merge',
+    start: 'Not started', completed: 'Completed', unknown: 'Data issue'
+  },
+  githubCoverage: (fresh, total, unavailable, expired) => `GitHub verified ${fresh}/${total}` +
+    (unavailable ? ` · ${unavailable} unavailable` : '') + (expired ? ` · ${expired} expired` : ''),
+  githubScope: 'Each host checks its own issues, closing PRs and same-repository worktree PRs with its own gh login.',
+  prSource: { linked: 'GitHub link', registered: 'Worktree', approved: 'Approved', review: 'Review required', none: 'No review decision' },
+  githubToggle: enabled => enabled ? 'Turn off GitHub sync' : 'Enable read-only GitHub sync for all hosts',
+  githubSettingError: 'Could not save GitHub sync setting',
+  githubIssue: closed => closed ? 'GitHub closed' : 'GitHub open',
+  issueReasons: {
+    decision: 'Decision required', handoff: 'Check interrupted handoff', blockage: 'Workflow blocked',
+    prompt: 'Waiting for your response', blocked: 'Agent needs your input', failed: 'Check failed turn',
+    ciFailed: 'CI failed', conflict: 'Resolve merge conflict', changes: 'Review requests changes',
+    agent: 'Orca activity', workflow: 'Workflow', checks: 'CI pending', ready: 'GitHub verified',
+    closed: 'Issue closed on GitHub', ambiguous: 'Unclear PR match', inconsistent: 'Conflicting evidence',
+    draft: 'Draft PR', unverified: 'Merge not verified', local: 'Local checks only',
+    githubUnavailable: 'GitHub unavailable', githubNotFound: 'Repository or issue not found or inaccessible',
+    incompleteLinks: 'Partial PR evidence', openIssue: 'Issue open, no current progress signal',
+    staleGitHub: 'GitHub data expired', staleWorkflow: 'No current workflow', staleLink: 'Link needs refresh',
+    disabled: 'GitHub sync off', candidateFailure: 'Worktree PR unavailable', openPr: 'Open PR',
+    reviewRequired: 'Review required', reviewUnknown: 'No approval or verified review exemption',
+    linked: 'PR number only, GitHub link unverified', merged: 'PR merged, issue still open', missing: 'No current progress signal'
+  },
+  unknownCount: n => `${n} without current status · see All`,
+  workflowSource: 'Workflow',
+  statusFilterLabels: {
+    all: 'All',
+    start: 'To do',
+    attention: 'Attn',
+    progress: 'Active',
+    merge: 'Merge',
+    completed: 'Done'
+  },
+  statusFilterTooltips: {
+    all: 'Show all issues, including completed issues',
+    start: 'Open issues without current activity',
+    attention: 'Issues needing attention',
+    progress: 'Issues in progress',
+    merge: 'Issues with a verified PR ready to merge',
+    completed: 'Completed issues'
+  },
+  sourceStatusTooltip: 'Show or hide data status',
+  compactWorktreeAgentSummary: (worktrees, agents) =>
+    `${worktrees} ${worktrees === 1 ? 'worktree' : 'worktrees'} · ${agents} ${agents === 1 ? 'agent' : 'agents'}`,
+  runningCount: (count) => `${count} active`,
+  stepperTooltip: 'Analysis → Plan → Dev → Review → Ready',
+  noMatchingTabBody: 'No issues match this filter. Switch status tabs or clear filters.',
   languageToggleLabel: '中文',
-  summaryUniqueIssues: (n) => `${n} ${n === 1 ? 'issue' : 'issues'}`,
-  summaryAttention: (n) => `${n} need attention`,
-  summaryWorking: (n) => `${n} working`,
-  stageLabel: 'Stage',
-  stageLocalPreview: 'Local preview',
-  activityLabel: 'Activity',
+  stageNames: {
+    'local-preview': 'Local preview',
+    analysis: 'Analysis',
+    'plan-decision': 'Plan decision',
+    development: 'Development',
+    'review-decision': 'Review decision',
+    review: 'Review',
+    rework: 'Rework',
+    finalization: 'Finalization'
+  },
+  revisionBadge: (rev) => `Rev ${rev}`,
+  reviewRoundsBadge: (rounds) => `${rounds} review ${rounds === 1 ? 'round' : 'rounds'}`,
+  pauseKindNames: {
+    decision: 'Requested decision',
+    'agent-prompt': 'Agent prompt',
+    'workflow-blockage': 'Workflow blockage',
+    'uncertain-handoff': 'Uncertain handoff'
+  },
+  jumpConversationAction: 'Jump to original conversation',
+  noPanelApprovalHint: 'This panel is read-only. Reply in the conversation.',
+  stageHistoryTitle: (activeCount, supersededCount) =>
+    supersededCount > 0
+      ? `Stage history (${activeCount} active · ${supersededCount} superseded)`
+      : `Stage history (${activeCount})`,
+  activeRunHeading: (label) => `Current run: ${label}`,
+  supersededRunHeading: (label, replacedBy) =>
+    replacedBy ? `Superseded run: ${label} (replaced by ${replacedBy})` : `Superseded run: ${label}`,
+  supersededBadge: 'Superseded',
+  readinessLabel: 'Local PR readiness',
+  readinessStates: {
+    ready: 'Ready locally',
+    'not-ready': 'Not ready',
+    invalidated: 'Invalidated',
+    'not-applicable': 'No workflow evidence'
+  },
+  readinessReasons: {
+    'no-workflow-evidence': 'No opt-in workflow evidence',
+    'run-retired-or-superseded': 'Run is retired or superseded',
+    'missing-candidate': 'No code candidate recorded for current revision',
+    'missing-explicit-ready': 'Missing explicit ready outcome',
+    'missing-independent-review': 'Passing independent review required for current candidate',
+    'conditional-review-or-outcome': 'Conditional review or outcome cannot grant readiness',
+    'missing-finalization': 'Finalization not passed for current candidate',
+    'unresolved-blockers': 'Unresolved blockers remain',
+    'unresolved-handoff': 'Unresolved or interrupted handoff',
+    'pending-decision': 'Pending decision must be resolved first',
+    'newer-revision': 'Approval from an older revision does not carry over',
+    'changed-work-dirty': 'Uncommitted worktree changes invalidated evidence',
+    'changed-work-candidate-mismatch': 'Code or branch changed after review/finalization',
+    'active-work-after-finalization': 'Live agent is still working after finalization',
+    'stale-evidence': 'Workflow evidence is stale',
+    'failed-or-pending-checks': 'Required checks are failed or still pending'
+  },
+  unverifiedChecksLabel: (checks) => `Unverified checks: ${checks.join(', ')}`,
+  existingPrDistinctNote: (prs) =>
+    `Linked PR ${prs.map((n) => `#${n}`).join(', ')}`,
   activityNames: {
     blocked: 'Blocked',
     waiting: 'Waiting',
@@ -95,8 +390,10 @@ const EN: Messages = {
     idle: 'Idle',
     unknown: 'Unknown'
   },
-  nextActionLabel: 'Next',
   nextActions: {
+    'jump-decision': 'Respond to requested decision in original conversation',
+    'jump-handoff': 'Inspect uncertain or interrupted handoff in original conversation',
+    'jump-blockage': 'Resolve workflow blockage in original conversation',
     'jump-blocked': 'Jump to blocked agent',
     'jump-waiting': 'Jump to waiting agent',
     'monitor-working': 'Inspect active agent',
@@ -104,30 +401,84 @@ const EN: Messages = {
     'review-idle': 'Inspect idle worktree (turn ended — not complete)',
     'inspect-empty': 'Open worktree to inspect progress'
   },
-  turnEndedHint: 'Turn ended (not marked complete or PR-ready)',
   concurrentWorkHint: (n) => `${n} other ${n === 1 ? 'agent' : 'agents'} still working`,
   staleBadge: 'Stale',
   paneReusedBadge: 'Pane reused',
-  sourceFreshnessLabel: 'Sources',
-  sourceStatusNames: {
-    ok: 'Live',
-    partial: 'Partial',
-    stale: 'Stale',
-    unavailable: 'Unavailable',
-    disabled: 'Disabled'
-  },
   degradedCliTitle: 'Local Orca CLI unavailable (fallback mode)',
   degradedCliBody:
     'Showing live workspaces and agents from Orca Host API. Linked GitHub issues could not be refreshed; existing links remain marked stale.',
   degradedCliDisabledTitle: 'CLI issue discovery disabled',
   degradedCliDisabledBody:
     'Host API fallback mode is active. Enable CLI discovery in plugin settings to read linked GitHub issues.',
-  degradedPartialTitle: 'Partial snapshot (remote host omitted or truncated)',
+  degradedPartialTitle: 'Incomplete host coverage',
   degradedPartialBody:
     'Fresh local issues stay live. Unreturned rows remain marked stale and are never marked complete.',
   degradedHostTitle: 'Orca Host API degraded',
   degradedHostBody:
     'Could not read the latest workspace list. Displaying last known state as stale.',
+  degradedWorkflowTitle: 'Workflow feed degraded or stale',
+  degradedWorkflowBody: (reason, unsupportedVersions) => {
+    const ver =
+      unsupportedVersions.length > 0
+        ? ` Unsupported schema version(s): ${unsupportedVersions.join(', ')}.`
+        : ''
+    const detail = reason ? ` (${reason})` : ''
+    return `Opt-in workflow feed could not be fully refreshed${detail}.${ver} Preserving last valid progress as stale.`
+  },
+  degradedGitHubTitle: 'GitHub status sync degraded',
+  degradedGitHubBody: (errorKind) => {
+    switch (errorKind) {
+      case 'host-unavailable':
+        return 'No verified GitHub connection for this host. No other account was used.'
+      case 'not-found':
+        return 'A repository or issue is missing or inaccessible to this host’s GitHub account.'
+      case 'credentials-unavailable':
+        return 'This host’s gh login is unavailable. Local issue tracking continues.'
+      case 'permission-denied':
+        return 'GitHub token lacks read access to one or more repositories. Local progress remains intact.'
+      case 'rate-limited':
+        return 'GitHub rate-limited this host. Try again later.'
+      case 'offline':
+        return 'GitHub is unreachable (offline or timeout). Local issue monitoring continues normally.'
+      case 'cli-not-found':
+        return 'This host could not find gh.'
+      default:
+        return 'Check this host’s connection and gh login.'
+    }
+  },
+  deliveryLabel: 'Delivery',
+  deliveryPhases: {
+    'preparing-pr': 'No confirmed PR',
+    'draft-pr': 'Draft PR',
+    'waiting-checks': 'Waiting for CI',
+    'checks-failing': 'CI failing',
+    'awaiting-merge': 'Checks passed',
+    'open-unverified': 'Open PR · merge not verified',
+    'closed-without-merge': 'PR closed unmerged',
+    'merged-with-blocker': 'PR merged · blocker remains',
+    'merged-open-issue': 'PR merged (issue open)',
+    'closed-no-pr': 'Issue closed (no PR)',
+    released: 'Issue closed · PR merged',
+    'ambiguous-pr': 'Ambiguous PR match',
+    unavailable: 'GitHub unavailable'
+  },
+  prStateNames: {
+    draft: 'Draft',
+    open: 'Open',
+    'closed-unmerged': 'Closed unmerged',
+    merged: 'Merged'
+  },
+  ciStateNames: {
+    passing: 'CI passing',
+    pending: 'CI pending',
+    failing: 'CI failing',
+    none: 'No CI checks',
+    unknown: 'CI unknown'
+  },
+  ambiguousPrHint: (prs) =>
+    `Ambiguous PR match (${prs.map((n) => `#${n}`).join(', ')}) — link explicitly instead of guessing`,
+  mergedBlockerWarning: 'PR is merged, but a local workflow blocker still requires attention.',
+  multiplePrsSummary: (count) => `${count} matched PRs`,
   loadingTitle: 'Loading linked issues…',
   loadingBody: 'Reading Orca workspaces, linked issues, and live agent sessions.',
   emptyTitle: 'No linked GitHub issues yet',
@@ -157,15 +508,15 @@ const EN: Messages = {
       'Grant workspace:write access in Orca plugin settings to focus terminals or open workspaces.'
   },
   completedSectionTitle: (n) => `Completed (${n})`,
+  completedEmpty: 'No completed issues yet. GitHub must confirm closure. Agent activity is tracked separately.',
+  completedSyncOff: 'No completed issues yet. GitHub sync is off. Neither idle nor completed agent turns mark an issue complete.',
+  completedNoMatches: 'No completed issues match this project and search.',
   unassignedSectionTitle: (n) => `Unassigned workspaces (${n})`,
   unassignedSectionDesc: 'Workspaces without a verified GitHub issue link stay inspectable here.',
   unassignedReasonUnlinked: 'Unlinked',
   unassignedReasonAmbiguous: 'Ambiguous link',
   detachedSectionTitle: (n) => `Detached agents (${n})`,
   detachedSectionDesc: 'Agent events received without a workspace ID are kept separate.',
-  worktreeCount: (n) => `${n} ${n === 1 ? 'worktree' : 'worktrees'}`,
-  agentCount: (n) => `${n} ${n === 1 ? 'agent' : 'agents'}`,
-  lastObserved: 'Observed',
   statusBarText: (issues, attention, working, degraded) => {
     const suffix = degraded ? ' !' : ''
     if (attention > 0) return `Issues: ${issues} (${attention} attn)${suffix}`
@@ -173,24 +524,129 @@ const EN: Messages = {
     return `Issues: ${issues}${suffix}`
   },
   statusBarTooltip: (issues, attention, working, degraded) =>
-    `Orca Issue Monitor: ${issues} unique issues, ${attention} needing attention, ${working} working${degraded ? ' (degraded/partial source)' : ''}. Click to refresh.`
+    `Orca Issue Monitor: ${issues} unique issues, ${attention} needing attention, ${working} in progress${degraded ? ' (degraded/partial source)' : ''}. Click to refresh.`
 }
 
 const ZH_CN: Messages = {
+  data: dataChinese,
+  host: hostChinese,
+  agent: agentChinese,
   panelTitle: 'Issue 监控',
   refresh: '刷新',
   refreshing: '刷新中…',
   searchLabel: '搜索 Issue',
-  searchPlaceholder: '仓库、#编号或标题…',
+  searchPlaceholder: 'Issue、会话、PR',
+  queryFilters: '筛选',
+  resetScope: '重置',
+  collapseFilters: '收起',
+  removeFilter: (name, value) => `取消筛选 · ${name} · ${value}`,
   projectFilterLabel: '项目',
   allProjects: '全部项目',
+  allProjectsWithCount: (count) => `全部项目 (${count})`,
+  issueStates: {
+    attention: '待处理', progress: '进行中', merge: '待合并', start: '待开始', completed: '已完成', unknown: '数据异常'
+  },
+  githubCoverage: (fresh, total, unavailable, expired) => `GitHub 已核实 ${fresh}/${total}` +
+    (unavailable ? ` · ${unavailable} 不可用` : '') + (expired ? ` · ${expired} 已过期` : ''),
+  githubScope: '各主机使用自己的 gh 登录，只读核验本端 Issue、GitHub 明确关联的 PR 和工作树登记的同仓 PR。',
+  prSource: { linked: 'GitHub 关联', registered: '工作树登记', approved: '评审通过', review: '等待评审', none: '暂无评审结论' },
+  githubToggle: enabled => enabled ? '关闭 GitHub 同步' : '开启所有主机的 GitHub 只读同步',
+  githubSettingError: '无法保存 GitHub 同步设置',
+  githubIssue: closed => closed ? 'GitHub 已关闭' : 'GitHub 开放中',
+  issueReasons: {
+    decision: '需要你决策', handoff: '请核实交接情况', blockage: '工作流受阻',
+    prompt: '等待你回复', blocked: '需要你确认', failed: '请检查失败回合',
+    ciFailed: 'CI 失败', conflict: '请解决合并冲突', changes: '评审要求修改',
+    agent: 'Orca 正在执行', workflow: '工作流推进中', checks: 'CI 检查中', ready: 'GitHub 已核实',
+    closed: 'GitHub 已关闭 Issue', ambiguous: 'PR 关联不明确', inconsistent: '状态冲突，需核实',
+    draft: '草稿 PR', unverified: '合并条件未核实', local: '仅本地就绪',
+    githubUnavailable: 'GitHub 不可用', githubNotFound: '仓库或 Issue 不存在或无权访问',
+    incompleteLinks: 'PR 关联信息不完整', openIssue: 'Issue 开放，暂无推进依据',
+    staleGitHub: 'GitHub 数据已过期', staleWorkflow: '工作流无有效更新', staleLink: '关联待刷新',
+    disabled: 'GitHub 同步未启用', candidateFailure: '工作树 PR 核验失败', openPr: 'PR 开放中',
+    reviewRequired: '仍需评审', reviewUnknown: '未确认评审通过或免审',
+    linked: '只有 PR 编号，GitHub 未确认关联', merged: 'PR 已合并，Issue 仍开放', missing: '暂无推进依据'
+  },
+  unknownCount: n => `${n} 项缺少有效状态，见「全部」`,
+  workflowSource: '工作流',
+  statusFilterLabels: {
+    all: '全部',
+    start: '待开始',
+    attention: '待处理',
+    progress: '进行中',
+    merge: '待合并',
+    completed: '已完成'
+  },
+  statusFilterTooltips: {
+    all: '查看全部 Issue，包含已完成',
+    start: '查看待开始 Issue',
+    attention: '查看待处理 Issue',
+    progress: '查看进行中的 Issue',
+    merge: '查看已核实 PR 可合并的 Issue',
+    completed: '查看已完成的 Issue'
+  },
+  sourceStatusTooltip: '查看或收起数据状态',
+  compactWorktreeAgentSummary: (worktrees, agents) => `${worktrees} 工作树 · ${agents} Agent`,
+  runningCount: (count) => `${count} 运行中`,
+  stepperTooltip: '分析 → 方案 → 开发 → 评审 → 就绪',
+  noMatchingTabBody: '当前筛选条件下暂无 Issue，可切换状态标签或清除筛选。',
   languageToggleLabel: 'EN',
-  summaryUniqueIssues: (n) => `${n} 个 Issue`,
-  summaryAttention: (n) => `${n} 待处理`,
-  summaryWorking: (n) => `${n} 运行中`,
-  stageLabel: '阶段',
-  stageLocalPreview: '本地预览',
-  activityLabel: '活动',
+  stageNames: {
+    'local-preview': '本地预览',
+    analysis: '需求分析',
+    'plan-decision': '方案决策',
+    development: '功能开发',
+    'review-decision': '评审决策',
+    review: '独立评审',
+    rework: '返工修复',
+    finalization: '收尾验证'
+  },
+  revisionBadge: (rev) => `第 ${rev} 版`,
+  reviewRoundsBadge: (rounds) => `${rounds} 轮评审`,
+  pauseKindNames: {
+    decision: '待确认决策',
+    'agent-prompt': 'Agent 等待回复',
+    'workflow-blockage': '流程阻塞',
+    'uncertain-handoff': '交接状态不明'
+  },
+  jumpConversationAction: '去原对话',
+  noPanelApprovalHint: '此处只读，请在原对话处理。',
+  stageHistoryTitle: (activeCount, supersededCount) =>
+    supersededCount > 0
+      ? `阶段历史 (${activeCount} 当前 · ${supersededCount} 已取代)`
+      : `阶段历史 (${activeCount})`,
+  activeRunHeading: (label) => `当前轮次：${label}`,
+  supersededRunHeading: (label, replacedBy) =>
+    replacedBy ? `已取代轮次：${label}（已被 ${replacedBy} 取代）` : `已取代轮次：${label}`,
+  supersededBadge: '已取代',
+  readinessLabel: '本地 PR 就绪度',
+  readinessStates: {
+    ready: '本地已就绪',
+    'not-ready': '未就绪',
+    invalidated: '已失效',
+    'not-applicable': '无工作流证据'
+  },
+  readinessReasons: {
+    'no-workflow-evidence': '尚未接入可选工作流证据',
+    'run-retired-or-superseded': '当前运行轮次已退役或被取代',
+    'missing-candidate': '当前版本缺少代码候选标识',
+    'missing-explicit-ready': '缺少明确的就绪（ready）结论',
+    'missing-independent-review': '当前候选尚未通过独立评审',
+    'conditional-review-or-outcome': '有条件通过不能直接视为可提 PR',
+    'missing-finalization': '当前候选尚未通过收尾验证',
+    'unresolved-blockers': '仍存在未解决的阻塞项',
+    'unresolved-handoff': '存在未确认或中断的交接',
+    'pending-decision': '存在待确认决策',
+    'newer-revision': '旧版本审批不能沿用到新版本',
+    'changed-work-dirty': '工作树存在未提交改动，原证据已失效',
+    'changed-work-candidate-mismatch': '评审或收尾后代码/分支已变更',
+    'active-work-after-finalization': '收尾后仍有活跃 Agent 正在改动',
+    'stale-evidence': '工作流证据已过期',
+    'failed-or-pending-checks': '存在失败或进行中的检查项'
+  },
+  unverifiedChecksLabel: (checks) => `未验证检查：${checks.join('、')}`,
+  existingPrDistinctNote: (prs) =>
+    `已关联 PR ${prs.map((n) => `#${n}`).join('、')}`,
   activityNames: {
     blocked: '已阻塞',
     waiting: '等待输入',
@@ -198,8 +654,10 @@ const ZH_CN: Messages = {
     idle: '空闲',
     unknown: '未知'
   },
-  nextActionLabel: '下一步',
   nextActions: {
+    'jump-decision': '前往原对话回应待确认决策',
+    'jump-handoff': '前往原对话核查中断或不确定的交接',
+    'jump-blockage': '前往原对话处理流程阻塞',
     'jump-blocked': '前往阻塞的 Agent',
     'jump-waiting': '前往等待输入的 Agent',
     'monitor-working': '查看运行中的 Agent',
@@ -207,29 +665,83 @@ const ZH_CN: Messages = {
     'review-idle': '复核空闲工作树（回合已结束，未标记完成）',
     'inspect-empty': '打开工作树查看进度'
   },
-  turnEndedHint: '回合已结束（不会自动标记完成或可提 PR）',
   concurrentWorkHint: (n) => `另有 ${n} 个 Agent 仍在运行`,
   staleBadge: '已过期',
   paneReusedBadge: '窗格已复用',
-  sourceFreshnessLabel: '数据源',
-  sourceStatusNames: {
-    ok: '实时',
-    partial: '部分数据',
-    stale: '缓存过期',
-    unavailable: '不可用',
-    disabled: '已关闭'
-  },
   degradedCliTitle: '本地 Orca CLI 不可用（已降级）',
   degradedCliBody:
     '当前仅通过 Orca Host API 展示工作树与 Agent 实时状态。未能刷新关联 Issue，已有记录保留为过期状态。',
   degradedCliDisabledTitle: '已关闭 CLI 关联发现',
   degradedCliDisabledBody:
     '当前处于 Host API 降级模式。可在插件设置中重新开启 CLI 读取以获取关联 GitHub Issue。',
-  degradedPartialTitle: '部分快照（未覆盖远端主机或已截断）',
+  degradedPartialTitle: '主机数据覆盖不全',
   degradedPartialBody:
     '本机实时 Issue 正常显示；未返回条目保留为过期状态，绝不误标为已完成。',
   degradedHostTitle: 'Orca Host API 暂不可用',
   degradedHostBody: '未能拉取最新工作树列表，当前展示上次缓存并标记为过期。',
+  degradedWorkflowTitle: '工作流进度源已降级或过期',
+  degradedWorkflowBody: (reason, unsupportedVersions) => {
+    const ver =
+      unsupportedVersions.length > 0
+        ? ` 检测到不支持的 Schema 版本：${unsupportedVersions.join(', ')}。`
+        : ''
+    const detail = reason ? `（${reason}）` : ''
+    return `可选本地工作流进度源未能完整刷新${detail}。${ver}已保留上次有效记录并标记为过期。`
+  },
+  degradedGitHubTitle: 'GitHub 状态同步已降级',
+  degradedGitHubBody: (errorKind) => {
+    switch (errorKind) {
+      case 'host-unavailable':
+        return '此主机的 GitHub 查询通道未验证或不可用，未使用其他账号。'
+      case 'not-found':
+        return '部分仓库或 Issue 不存在，或该主机 GitHub 账号无权访问。'
+      case 'credentials-unavailable':
+        return '此主机的 gh 登录不可用。工作树与 Agent 监控不受影响。'
+      case 'permission-denied':
+        return '当前 GitHub 凭据缺少部分仓库只读权限。本地进度展示不受影响。'
+      case 'rate-limited':
+        return '此主机触发了 GitHub API 速率限制，请稍后重试。'
+      case 'offline':
+        return '当前离线或无法连接 GitHub，本地工作树与 Agent 监控正常运行。'
+      case 'cli-not-found':
+        return '此主机未找到 gh 命令。'
+      default:
+        return '未能刷新 GitHub Issue/PR 状态，请检查该主机的连接和 gh 登录。'
+    }
+  },
+  deliveryLabel: '交付',
+  deliveryPhases: {
+    'preparing-pr': '未核实关联 PR',
+    'draft-pr': '草稿 PR',
+    'waiting-checks': '等待 CI 检查',
+    'checks-failing': 'CI 失败',
+    'awaiting-merge': '检查通过',
+    'open-unverified': 'PR 开放，合并条件未核实',
+    'closed-without-merge': 'PR 已关闭未合并',
+    'merged-with-blocker': 'PR 已合并·仍有本地阻塞',
+    'merged-open-issue': 'PR 已合并（Issue 未关）',
+    'closed-no-pr': 'Issue 已关闭（无 PR）',
+    released: 'Issue 已关闭，PR 已合并',
+    'ambiguous-pr': 'PR 匹配不明确',
+    unavailable: 'GitHub 不可用'
+  },
+  prStateNames: {
+    draft: '草稿',
+    open: '开启',
+    'closed-unmerged': '已关闭未合并',
+    merged: '已合并'
+  },
+  ciStateNames: {
+    passing: 'CI 通过',
+    pending: 'CI 进行中',
+    failing: 'CI 失败',
+    none: '无 CI 检查',
+    unknown: 'CI 未知'
+  },
+  ambiguousPrHint: (prs) =>
+    `存在不明确的候选 PR（${prs.map((n) => `#${n}`).join('、')}），未做猜测，请显式关联`,
+  mergedBlockerWarning: '远端 PR 已合并，但本地工作流仍存在未解决的阻塞项，请复核。',
+  multiplePrsSummary: (count) => `已匹配 ${count} 个 PR`,
   loadingTitle: '正在加载关联 Issue…',
   loadingBody: '正在读取 Orca 工作树、关联 Issue 与实时 Agent 会话。',
   emptyTitle: '暂无已关联的 GitHub Issue',
@@ -254,23 +766,23 @@ const ZH_CN: Messages = {
     'permission-denied': '请在 Orca 插件设置中授予 workspace:write 权限以支持跳转。'
   },
   completedSectionTitle: (n) => `已完成 (${n})`,
+  completedEmpty: '暂无已完成的 Issue。已关闭的 Issue 由 GitHub 核实，Agent 活动单独显示。',
+  completedSyncOff: '暂无已完成的 Issue。尚未开启 GitHub 同步。Agent 空闲或本轮完成，都不会将 Issue 标为已完成。',
+  completedNoMatches: '当前项目和搜索条件下没有已完成的 Issue。',
   unassignedSectionTitle: (n) => `未归属工作树 (${n})`,
   unassignedSectionDesc: '未关联或关联信息不明确的工作树会保留在此供排查。',
   unassignedReasonUnlinked: '未关联',
   unassignedReasonAmbiguous: '关联不明确',
   detachedSectionTitle: (n) => `未绑定工作树的 Agent (${n})`,
   detachedSectionDesc: '缺少 workspaceId 的 Agent 状态事件独立展示，不会误挂到 Issue。',
-  worktreeCount: (n) => `${n} 个工作树`,
-  agentCount: (n) => `${n} 个 Agent`,
-  lastObserved: '最近观测',
   statusBarText: (issues, attention, working, degraded) => {
     const suffix = degraded ? ' !' : ''
     if (attention > 0) return `Issues: ${issues} (${attention} 待处理)${suffix}`
-    if (working > 0) return `Issues: ${issues} (${working} 运行中)${suffix}`
+    if (working > 0) return `Issues: ${issues} (${working} 进行中)${suffix}`
     return `Issues: ${issues}${suffix}`
   },
   statusBarTooltip: (issues, attention, working, degraded) =>
-    `Orca Issue 监控：${issues} 个唯一 Issue，${attention} 个待处理，${working} 个运行中${degraded ? '（数据源降级/不完整）' : ''}。点击刷新。`
+    `Orca Issue 监控：${issues} 个唯一 Issue，${attention} 个待处理，${working} 个进行中${degraded ? '（数据源降级/不完整）' : ''}。点击刷新。`
 }
 
 export function resolveLocale(
