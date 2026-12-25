@@ -10,13 +10,30 @@ import type {
   LocalPrReadinessState,
   NextActionKind,
   ResolvedLocale,
-  SourceStatus,
   WorkflowPauseKind,
   WorkflowStageKind
 } from './protocol'
 
+const dataEnglish = {
+  updated: 'Updated', lastUpdate: 'Last update', unknown: 'Time unknown', failed: 'Update failed',
+  stale: 'Out of date', hostError: 'Host unavailable', partial: 'Partial data', githubGap: 'GitHub partial',
+  githubError: 'GitHub unverified', cliError: 'Links unavailable', syncing: 'Updating…',
+  sync: (on: boolean): string => on ? 'GitHub sync on · Read only' : 'GitHub sync off',
+  manage: 'Manage', settings: 'Sync settings', back: 'Back to status',
+  allHosts: 'Changes apply to all hosts and projects, including those outside the current filters.',
+  read: 'Read'
+}
+const dataChinese: typeof dataEnglish = {
+  updated: '更新于', lastUpdate: '上次更新', unknown: '时间未知', failed: '更新失败',
+  stale: '数据过期', hostError: '主机读取失败', partial: '覆盖不全', githubGap: 'GitHub 部分未核实',
+  githubError: 'GitHub 未核实', cliError: '关联读取失败', syncing: '更新中…',
+  sync: on => on ? 'GitHub 同步已开启 · 只读' : 'GitHub 同步已关闭',
+  manage: '管理设置', settings: '同步设置', back: '返回数据状态',
+  allHosts: '设置对全部主机和项目生效，不受当前筛选限制。',
+  read: '已读取'
+}
+
 const hostEnglish = {
-  snapshot: 'Snapshot', snapshotHint: 'Paired hosts are read only. Refresh to update the observed metadata. The snapshot expires after 5 minutes.',
   filter: 'Host', all: 'All hosts', local: 'Local', unknownHost: 'Unassigned host',
   readOnly: 'Read only', lastSeen: 'Last seen', noCoverage: 'No current workspace data',
   missing: 'The local snapshot does not cover this host. Its connection status is unknown.',
@@ -30,7 +47,6 @@ const hostEnglish = {
 }
 
 const hostChinese: typeof hostEnglish = {
-  snapshot: '快照', snapshotHint: '配对主机只读。点击刷新可重新获取状态，超过 5 分钟的快照将标为过期。',
   filter: '主机', all: '全部主机', local: '本机', unknownHost: '主机未识别',
   readOnly: '只读', lastSeen: '上次观测', noCoverage: '暂无当前工作区数据',
   missing: '本机快照未覆盖此主机，无法判断是否在线。',
@@ -124,6 +140,7 @@ const agentChinese: typeof agentEnglish = {
 }
 
 export interface Messages {
+  data: typeof dataEnglish
   host: typeof hostEnglish
   agent: typeof agentEnglish
   panelTitle: string
@@ -131,6 +148,10 @@ export interface Messages {
   refreshing: string
   searchLabel: string
   searchPlaceholder: string
+  queryFilters: string
+  resetScope: string
+  collapseFilters: string
+  removeFilter: (name: string, value: string) => string
   projectFilterLabel: string
   allProjects: string
   allProjectsWithCount: (count: number) => string
@@ -161,9 +182,6 @@ export interface Messages {
     completed: string
   }
   sourceStatusTooltip: string
-  sourceHealthyTitle: string
-  sourceHealthyBody: (hasWorkflow: boolean, hasGitHub: boolean) => string
-  sourceModePill: (hasWorkflow: boolean, hasGitHub: boolean) => string
   compactWorktreeAgentSummary: (worktrees: number, totalAgents: number) => string
   runningCount: (count: number) => string
   stepperTooltip: string
@@ -189,7 +207,6 @@ export interface Messages {
   concurrentWorkHint: (workingCount: number) => string
   staleBadge: string
   paneReusedBadge: string
-  sourceStatusNames: Record<SourceStatus, string>
   degradedCliTitle: string
   degradedCliBody: string
   degradedCliDisabledTitle: string
@@ -245,13 +262,18 @@ export interface Messages {
 }
 
 const EN: Messages = {
+  data: dataEnglish,
   host: hostEnglish,
   agent: agentEnglish,
   panelTitle: 'Issue Monitor',
   refresh: 'Refresh',
   refreshing: 'Refreshing…',
   searchLabel: 'Search issues',
-  searchPlaceholder: 'Issue, agent, PR',
+  searchPlaceholder: 'Issue, session, PR',
+  queryFilters: 'Filter',
+  resetScope: 'Reset',
+  collapseFilters: 'Done',
+  removeFilter: (name, value) => `Remove filter · ${name} · ${value}`,
   projectFilterLabel: 'Project',
   allProjects: 'All projects',
   allProjectsWithCount: (count) => `All projects (${count})`,
@@ -298,20 +320,7 @@ const EN: Messages = {
     merge: 'Issues with a verified PR ready to merge',
     completed: 'Completed issues'
   },
-  sourceStatusTooltip: 'Toggle data source details',
-  sourceHealthyTitle: 'Live data sources',
-  sourceHealthyBody: (hasWorkflow, hasGitHub) => {
-    const parts = ['local Orca workspaces and live agents']
-    if (hasWorkflow) parts.push('local workflow feed')
-    if (hasGitHub) parts.push('read-only GitHub sync')
-    return `Monitoring ${parts.join(', ')}.`
-  },
-  sourceModePill: (hasWorkflow, hasGitHub) => {
-    if (hasWorkflow && hasGitHub) return 'Local + WF + GH'
-    if (hasWorkflow) return 'Local + WF'
-    if (hasGitHub) return 'Local + GH'
-    return 'Live'
-  },
+  sourceStatusTooltip: 'Show or hide data status',
   compactWorktreeAgentSummary: (worktrees, agents) =>
     `${worktrees} ${worktrees === 1 ? 'worktree' : 'worktrees'} · ${agents} ${agents === 1 ? 'agent' : 'agents'}`,
   runningCount: (count) => `${count} active`,
@@ -395,20 +404,13 @@ const EN: Messages = {
   concurrentWorkHint: (n) => `${n} other ${n === 1 ? 'agent' : 'agents'} still working`,
   staleBadge: 'Stale',
   paneReusedBadge: 'Pane reused',
-  sourceStatusNames: {
-    ok: 'Live',
-    partial: 'Partial',
-    stale: 'Stale',
-    unavailable: 'Unavailable',
-    disabled: 'Disabled'
-  },
   degradedCliTitle: 'Local Orca CLI unavailable (fallback mode)',
   degradedCliBody:
     'Showing live workspaces and agents from Orca Host API. Linked GitHub issues could not be refreshed; existing links remain marked stale.',
   degradedCliDisabledTitle: 'CLI issue discovery disabled',
   degradedCliDisabledBody:
     'Host API fallback mode is active. Enable CLI discovery in plugin settings to read linked GitHub issues.',
-  degradedPartialTitle: 'Partial snapshot (remote host omitted or truncated)',
+  degradedPartialTitle: 'Incomplete host coverage',
   degradedPartialBody:
     'Fresh local issues stay live. Unreturned rows remain marked stale and are never marked complete.',
   degradedHostTitle: 'Orca Host API degraded',
@@ -526,6 +528,7 @@ const EN: Messages = {
 }
 
 const ZH_CN: Messages = {
+  data: dataChinese,
   host: hostChinese,
   agent: agentChinese,
   panelTitle: 'Issue 监控',
@@ -533,6 +536,10 @@ const ZH_CN: Messages = {
   refreshing: '刷新中…',
   searchLabel: '搜索 Issue',
   searchPlaceholder: 'Issue、会话、PR',
+  queryFilters: '筛选',
+  resetScope: '重置',
+  collapseFilters: '收起',
+  removeFilter: (name, value) => `取消筛选 · ${name} · ${value}`,
   projectFilterLabel: '项目',
   allProjects: '全部项目',
   allProjectsWithCount: (count) => `全部项目 (${count})`,
@@ -578,20 +585,7 @@ const ZH_CN: Messages = {
     merge: '查看已核实 PR 可合并的 Issue',
     completed: '查看已完成的 Issue'
   },
-  sourceStatusTooltip: '点击展开或收起数据源说明',
-  sourceHealthyTitle: '数据源状态正常',
-  sourceHealthyBody: (hasWorkflow, hasGitHub) => {
-    const parts = ['本机工作树与实时 Agent']
-    if (hasWorkflow) parts.push('本地工作流 Feed')
-    if (hasGitHub) parts.push('GitHub 只读缓存')
-    return `已启用${parts.join('、')}。`
-  },
-  sourceModePill: (hasWorkflow, hasGitHub) => {
-    if (hasWorkflow && hasGitHub) return '本机 + 工作流 + GH'
-    if (hasWorkflow) return '本机 + 工作流'
-    if (hasGitHub) return '本机 + GH'
-    return '实时'
-  },
+  sourceStatusTooltip: '查看或收起数据状态',
   compactWorktreeAgentSummary: (worktrees, agents) => `${worktrees} 工作树 · ${agents} Agent`,
   runningCount: (count) => `${count} 运行中`,
   stepperTooltip: '分析 → 方案 → 开发 → 评审 → 就绪',
@@ -674,20 +668,13 @@ const ZH_CN: Messages = {
   concurrentWorkHint: (n) => `另有 ${n} 个 Agent 仍在运行`,
   staleBadge: '已过期',
   paneReusedBadge: '窗格已复用',
-  sourceStatusNames: {
-    ok: '实时',
-    partial: '部分数据',
-    stale: '缓存过期',
-    unavailable: '不可用',
-    disabled: '已关闭'
-  },
   degradedCliTitle: '本地 Orca CLI 不可用（已降级）',
   degradedCliBody:
     '当前仅通过 Orca Host API 展示工作树与 Agent 实时状态。未能刷新关联 Issue，已有记录保留为过期状态。',
   degradedCliDisabledTitle: '已关闭 CLI 关联发现',
   degradedCliDisabledBody:
     '当前处于 Host API 降级模式。可在插件设置中重新开启 CLI 读取以获取关联 GitHub Issue。',
-  degradedPartialTitle: '部分快照（未覆盖远端主机或已截断）',
+  degradedPartialTitle: '主机数据覆盖不全',
   degradedPartialBody:
     '本机实时 Issue 正常显示；未返回条目保留为过期状态，绝不误标为已完成。',
   degradedHostTitle: 'Orca Host API 暂不可用',

@@ -36,9 +36,9 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     // Waiting wins over concurrent work. An idle, ended turn still counts as open.
     assert.ok(panel.find({ testId: 'filter:all', text: /All\s*3/ }))
     assert.ok(panel.find({ testId: 'filter:attention', text: /Attn\s*2/ }))
-    assert.ok(panel.find({ testId: 'filter:progress', text: /Active\s*0/ }))
-    assert.ok(panel.find({ testId: 'filter:merge', text: /Merge\s*0/ }))
-    assert.ok(panel.find({ text: 'Live' }))
+    assert.ok(panel.find({ testId: 'filter:progress', text: 'Active' }))
+    assert.ok(panel.find({ testId: 'filter:merge', text: 'Merge' }))
+    assert.ok(panel.find({ testId: 'query:snapshot', text: /Updated/ }))
     assert.ok(panel.find({ text: /2 other agents still working/ }))
     assert.equal(panel.find({ text: /Local preview|Inspect idle worktree/ }), null)
     assert.ok(panel.find({ type: 'ListItem', text: /Claude API.*Waiting/ }))
@@ -66,6 +66,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ type: 'ListItem', text: /#43.*Audit retry/ }))
     assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
     await panel.type({ label: 'Search issues' }, '', { replace: true })
+    await panel.press({ testId: 'query:filters' })
     await panel.select({ label: 'Project' }, 'acme/beta')
     assert.ok(panel.find({ testId: 'repo:acme/beta' }))
     assert.equal(panel.find({ testId: 'repo:acme/alpha' }), null)
@@ -73,7 +74,9 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
 
     await panel.press({ text: '中文' })
     assert.ok(panel.find({ text: 'Issue 监控' }))
-    assert.ok(panel.find({ testId: 'filter:merge', text: /待合并\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:merge', text: '待合并' }))
+    assert.equal(panel.find({ type: 'Text', text: /缺少有效状态/ }), null)
+    await panel.press({ testId: 'query:snapshot' })
     assert.ok(panel.find({ type: 'Text', text: /1 项缺少有效状态/ }))
     assert.equal(panel.find({ type: 'Badge', text: '待识别' }), null)
     await panel.press({ text: '1 工作树 · 1 Agent' })
@@ -95,13 +98,13 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       theme: 'light'
     })
     await panel.press({ testId: 'filter:progress' })
-    await panel.press({ testId: 'filter:completed', text: /Done\s*0/ })
+    await panel.press({ testId: 'filter:completed', text: 'Done' })
     assert.ok(panel.find({ type: 'Text', text: /GitHub sync is off/ }))
     await panel.press({ testId: 'filter:all' })
     assert.ok(panel.find({ testId: 'repo:acme/beta' }))
     assert.equal(panel.find({ testId: 'repo:completed:acme/beta' }), null)
     await panel.press({ text: '中文' })
-    await panel.press({ testId: 'filter:completed', text: /已完成\s*0/ })
+    await panel.press({ testId: 'filter:completed', text: '已完成' })
     assert.ok(panel.find({ type: 'Text', text: /空闲或本轮完成，都不会将 Issue 标为已完成/ }))
     await panel.post('issues.updated', runningPartialSnapshot())
     assert.ok(panel.find({ type: 'Text', text: /暂无已完成的 Issue。已关闭/ }))
@@ -122,9 +125,9 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     })
     assert.ok(panel.find({ testId: 'filter:all', text: /All\s*3/ }))
     assert.ok(panel.find({ testId: 'filter:attention', text: /Attn\s*2/ }))
-    assert.ok(panel.find({ testId: 'filter:progress', text: /Active\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:progress', text: 'Active' }))
     assert.ok(panel.find({ testId: 'filter:completed', text: /Done\s*1/ }))
-    assert.ok(panel.find({ testId: 'filter:merge', text: /Merge\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:merge', text: 'Merge' }))
     assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
     assert.ok(panel.find({ label: 'Completed (1)' }))
     assert.equal(panel.find({ testId: 'repo:completed:acme/beta' }), null)
@@ -143,8 +146,9 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(panel.find({ testId: 'repo:acme/alpha' }), null)
     assert.equal(panel.findAll({ testId: 'repo:completed:acme/beta' }).length, 1)
     assert.equal(panel.find({ label: 'Completed (1)' }), null)
+    await panel.press({ testId: 'query:filters' })
     await panel.select({ label: 'Project' }, 'acme/alpha')
-    assert.ok(panel.find({ testId: 'filter:completed', text: /Done\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:completed', text: 'Done' }))
     assert.ok(panel.find({ type: 'Text', text: /No completed issues match/ }))
     assert.equal(panel.find({ testId: 'repo:completed:acme/beta' }), null)
     assert.deepEqual(panel.errors, [])
@@ -159,13 +163,13 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     })
     assert.ok(panel.find({ testId: 'filter:all', text: /全部\s*3/ }))
     assert.ok(panel.find({ testId: 'filter:attention', text: /待处理\s*2/ }))
-    assert.ok(panel.find({ testId: 'filter:progress', text: /进行中\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:progress', text: '进行中' }))
     await panel.press({ testId: 'filter:merge', text: /待合并\s*1/ })
     assert.ok(panel.find({ type: 'Badge', text: '待合并' }))
     assert.ok(panel.find({ type: 'Badge', text: /PR #108/ }))
     assert.equal(panel.find({ testId: 'repo:acme/alpha' }), null)
     await panel.post('issues.updated', { ...snap, generatedAt: snap.generatedAt + 60_001 })
-    assert.ok(panel.find({ testId: 'filter:merge', text: /待合并\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:merge', text: '待合并' }))
     assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
     await panel.press({ testId: 'filter:all' })
     assert.equal(panel.find({ type: 'Badge', text: '待识别' }), null)
@@ -181,7 +185,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     panel = await mount(panelModule, {
       host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'zh-CN', theme: 'light'
     })
-    assert.ok(panel.find({ testId: 'filter:completed', text: /已完成\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:completed', text: '已完成' }))
     assert.ok(panel.find({ testId: 'filter:attention', text: /待处理\s*1/ }))
     await panel.toggle({ label: '过期 (2)' })
     const rows = [
@@ -678,10 +682,10 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       locale: 'en-US'
     })
     assert.equal(panel.find({ type: 'Callout' }), null)
-    await panel.press({ text: 'Partial' })
-    assert.ok(panel.find({ type: 'Callout', text: /Partial snapshot/ }))
+    await panel.press({ testId: 'query:snapshot', text: 'Out of date' })
+    assert.ok(panel.find({ type: 'Callout', text: /Incomplete host coverage/ }))
     assert.ok(panel.find({ type: 'Callout', text: /GitHub is unreachable/ }))
-    await panel.press({ text: 'Partial' })
+    await panel.press({ testId: 'query:snapshot', text: 'Out of date' })
     assert.equal(panel.find({ type: 'Callout' }), null)
 
     assert.ok(panel.find({ testId: 'filter:progress', text: /Active\s*1/ }))
@@ -708,7 +712,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       theme: 'dark',
       locale: 'en-US'
     })
-    assert.ok(panel.find({ testId: 'filter:merge', text: /Merge\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:merge', text: 'Merge' }))
     await panel.press({ testId: 'filter:progress' })
     assert.equal(panel.find({ type: 'ListItem', text: /Codex Sync/ }), null)
     assert.equal(panel.find({ testId: 'github:github.com:acme/beta#42' })?.props.border, true)
@@ -830,9 +834,9 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     })
 
     assert.equal(panel.find({ type: 'Callout' }), null)
-    await panel.press({ text: 'Unavailable' })
+    await panel.press({ testId: 'query:snapshot', text: 'Links unavailable' })
     assert.ok(panel.find({ type: 'Callout', text: /Local Orca CLI unavailable/ }))
-    await panel.press({ text: 'Unavailable' })
+    await panel.press({ testId: 'query:snapshot', text: 'Links unavailable' })
     assert.equal(panel.find({ type: 'Callout' }), null)
     assert.ok(panel.find({ text: /Extremely long synthetic issue title/ }))
     // Completed section header exists and stays collapsed by default
@@ -1086,7 +1090,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     })
 
     assert.equal(panel.find({ type: 'Callout', text: /GitHub status sync degraded/ }), null)
-    await panel.press({ text: 'Stale' })
+    await panel.press({ testId: 'query:snapshot', text: 'Out of date' })
     assert.ok(panel.find({ type: 'Callout', text: /GitHub status sync degraded/ }))
     assert.ok(panel.find({ text: /GitHub is unreachable/i }))
     assert.equal(panel.find({ text: 'Delivery: PR merged · blocker remains' }), null)
@@ -1234,11 +1238,14 @@ test('host, project, status and session search use one scope and remote controls
   assert.ok(panel.find({ type: 'Badge', text: '2 hosts' }))
   assert.ok(panel.find({ type: 'Text', text: '4 agents' }))
   assert.ok(panel.find({ testId: 'remove:session:sess-beta-42' }))
+  await panel.press({ testId: 'query:filters' })
   await panel.select({ label: 'Project' }, 'acme/beta')
   await panel.select({ label: 'Host' }, labId)
   assert.ok(panel.find({ testId: 'filter:all', text: /All\s*1/ }))
   assert.ok(panel.find({ testId: 'filter:attention', text: /Attn\s*1/ }))
-  assert.ok(panel.find({ text: 'Connection unknown' }))
+  await panel.press({ testId: 'query:snapshot' })
+  assert.ok(panel.find({ text: 'Lab · Connection unknown' }))
+  await panel.press({ testId: 'query:filters' })
   assert.equal(panel.find({ testId: 'session:sess-beta-42' }), null)
   assert.equal(panel.find({ type: 'IconButton', label: /Jump acme\/beta/ }), null)
   await panel.toggle({ label: 'Stale (2)' })
@@ -1251,7 +1258,7 @@ test('host, project, status and session search use one scope and remote controls
   assert.ok(panel.find({ type: 'ListItem', text: /Remote approval/ }))
   await panel.press({ testId: 'filter:attention' })
   await panel.select({ label: 'Host' }, 'local')
-  assert.ok(panel.find({ testId: 'filter:attention', text: /Attn\s*0/ }))
+  assert.ok(panel.find({ testId: 'filter:attention', text: 'Attn' }))
   assert.equal(panel.find({ type: 'ListItem', text: /Remote approval/ }), null)
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.warnings, [])
@@ -1286,10 +1293,11 @@ test('the uncovered host filter is local-only and never implies an empty or comp
     host: mockHost({ requests: { 'issues.snapshot': () => { requests++; return snap } } }),
     locale: 'zh-CN', theme: 'dark'
   })
+  await panel.press({ testId: 'query:filters' })
   await panel.select({ label: '主机' }, labId)
   assert.ok(panel.find({ text: /本机快照未覆盖此主机，无法判断是否在线/ }))
   assert.equal(panel.find({ text: /离线/ }), null)
-  assert.ok(panel.find({ testId: 'filter:completed', text: /已完成\s*0/ }))
+  assert.ok(panel.find({ testId: 'filter:completed', text: '已完成' }))
   await panel.select({ label: '主机' }, 'local')
   assert.ok(panel.find({ testId: 'filter:all', text: /全部\s*3/ }))
   assert.equal(requests, 1)
@@ -1305,6 +1313,7 @@ test('same owner, project and issue number on different GitHub servers remain se
   })
   assert.ok(panel.find({ testId: 'repo:example.test/acme/beta' }))
   assert.ok(panel.find({ testId: 'repo:acme/beta' }))
+  await panel.press({ testId: 'query:filters' })
   await panel.select({ label: 'Project' }, 'example.test/acme/beta')
   assert.ok(panel.find({ testId: 'filter:all', text: /All\s*1/ }))
   assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
@@ -1320,8 +1329,13 @@ test('paired host shortcuts switch scope without requesting an action or present
     host: mockHost({ requests: { 'issues.snapshot': () => snap } }),
     locale: 'zh-CN', theme: 'dark'
   })
-  assert.ok(panel.find({ type: 'Button', text: '快照' }))
+  assert.equal(panel.find({ text: '快照' }), null)
+  assert.ok(panel.find({ testId: 'query:snapshot', text: /更新于/ }))
+  assert.equal(panel.find({ testId: 'quick-host' }), null)
+  await panel.press({ testId: 'query:snapshot' })
   await panel.press({ testId: 'quick-host' })
+  assert.ok(panel.find({ testId: 'clear:host' }))
+  await panel.press({ testId: 'query:snapshot' })
   assert.ok(panel.find({ type: 'Text', text: /1 个 Agent 在文件夹工作区/ }))
   assert.ok(panel.find({ testId: 'filter:all', text: /全部\s*1/ }))
   assert.equal(panel.find({ type: 'IconButton', label: /跳转|移除|定位/ }), null)
@@ -1341,15 +1355,23 @@ test('shared GitHub delivery respects remote blockers in every scope and reports
   panel = await mount(panelModule, {
     host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US'
   })
+  assert.ok(panel.find({ testId: 'query:snapshot', text: 'GitHub partial' }))
+  assert.equal(panel.find({ text: /GitHub verified 1\/3/ }), null)
+  await panel.press({ testId: 'query:snapshot' })
   assert.ok(panel.find({ text: 'GitHub verified 1/3 · 2 unavailable' }))
+  await panel.press({ testId: 'query:filters' })
   await panel.select({ label: 'Project' }, 'acme/beta')
   for (const id of ['local', labId, 'all']) {
     await panel.select({ label: 'Host' }, id)
     assert.ok(panel.find({ testId: 'filter:attention', text: /Attn\s*1/ }))
-    assert.ok(panel.find({ testId: 'filter:merge', text: /Merge\s*0/ }))
+    assert.ok(panel.find({ testId: 'filter:merge', text: 'Merge' }))
+    await panel.press({ testId: 'query:snapshot' })
     assert.ok(panel.find({ text: 'GitHub verified 1/1' }))
+    await panel.press({ testId: 'query:filters' })
   }
   await panel.post('issues.updated', { ...snap, generatedAt: snap.generatedAt + 60_001 })
+  assert.ok(panel.find({ testId: 'query:snapshot', text: 'Out of date' }))
+  await panel.press({ testId: 'query:snapshot' })
   assert.ok(panel.find({ text: 'GitHub verified 0/1 · 1 expired' }))
   assert.deepEqual(panel.errors, [])
 })
@@ -1369,6 +1391,7 @@ test('read-only details compare a pasted ID locally and discard the result on ex
       return 'match' as const
     } } }), locale: 'en-US'
   })
+  await panel.press({ testId: 'query:filters' })
   await panel.select({ label: 'Host' }, labId)
   assert.equal(panel.find({ testId: 'locate:' + agent.sessionKey }), null)
   await panel.press({ testId: agent.sessionKey })
@@ -1395,6 +1418,7 @@ test('Start filters verified open issues and never includes a failed candidate r
   panel = await mount(panelModule, {
     host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US'
   })
+  await panel.press({ testId: 'query:filters' })
   assert.ok(panel.find({ testId: 'filter:start', text: 'To do 1' }))
   await panel.press({ testId: 'filter:start' })
   assert.ok(panel.find({ testId: 'repo:acme/beta' }))
@@ -1405,5 +1429,219 @@ test('Start filters verified open issues and never includes a failed candidate r
   assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
   await panel.press({ testId: 'filter:all' })
   assert.ok(panel.find({ text: /Worktree PR unavailable/ }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('compact query keeps zero-count tabs interactive and discloses healthy data only on request', async () => {
+  const snap = completedSnapshot()
+  snap.issues = snap.issues.filter(i => i.completed)
+  let reads = 0
+  panel = await mount(panelModule, { locale: 'zh-CN', theme: 'dark', host: mockHost({
+    requests: { 'issues.snapshot': () => { reads++; return snap } }
+  }) })
+  assert.equal(panel.find({ type: 'Select' }), null)
+  assert.equal(panel.find({ testId: 'filter:start' }), null)
+  assert.equal(panel.find({ text: /GitHub 已核实 1\/1/ }), null)
+  for (const [key, text] of Object.entries({
+    all: '全部 1', attention: '待处理', progress: '进行中', merge: '待合并', completed: '已完成 1'
+  })) {
+    const tab = { testId: 'filter:' + key }
+    assert.equal(panel.find(tab)?.text, text)
+    await panel.press(tab)
+    assert.equal(panel.find(tab)?.props.current, true)
+  }
+  await panel.press({ testId: 'query:snapshot' })
+  assert.ok(panel.find({ text: 'GitHub 已核实 1/1' }))
+  await panel.press({ testId: 'query:filters' })
+  assert.equal(panel.find({ text: /GitHub 已核实 1\/1/ }), null)
+  assert.equal(panel.findAll({ type: 'Select' }).length, 2)
+  assert.ok(panel.find({ testId: 'query:reset' })?.props.disabled)
+  await panel.press({ testId: 'query:snapshot' })
+  assert.equal(panel.find({ type: 'Select' }), null)
+  await panel.press({ testId: 'query:snapshot' })
+  await panel.post('issues.updated', { ...snap, generatedAt: snap.generatedAt + 60_001 })
+  assert.ok(panel.find({ testId: 'query:snapshot', text: '数据过期' }))
+  await panel.press({ testId: 'query:snapshot' })
+  assert.ok(panel.find({ type: 'Text', text: 'GitHub 已核实 0/1 · 1 已过期' }))
+  assert.equal(panel.find({ testId: 'filter:completed' })?.text, '已完成')
+  assert.equal(reads, 1)
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('removing scope chips independently and resetting scope preserve search and the selected tab', async () => {
+  const snap = multiHostSnapshot()
+  let reads = 0
+  panel = await mount(panelModule, { locale: 'en-US', theme: 'light', host: mockHost({
+    requests: { 'issues.snapshot': () => { reads++; return snap } }
+  }) })
+  await panel.press({ testId: 'filter:attention' })
+  await panel.type({ label: 'Search issues' }, 'Remote approval')
+  await panel.press({ testId: 'query:filters' })
+  await panel.select({ label: 'Project' }, 'acme/alpha')
+  await panel.select({ label: 'Host' }, labId)
+  await panel.press({ testId: 'query:collapse' })
+  assert.equal(panel.find({ type: 'Select' }), null)
+  assert.ok(panel.find({ testId: 'query:filters', text: 'Filter 2' }))
+  assert.equal(panel.find({ testId: 'filter:all' })?.text, 'All')
+  assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
+  await panel.press({ label: 'Remove filter · Project · acme/alpha' })
+  assert.ok(panel.find({ testId: 'repo:acme/beta' }))
+  assert.ok(panel.find({ testId: 'query:filters', text: 'Filter 1' }))
+  assert.equal(panel.find({ testId: 'filter:all' })?.text, 'All 1')
+  await panel.press({ label: 'Remove filter · Host · Lab' })
+  assert.equal(panel.find({ testId: 'filter:all' })?.text, 'All 3')
+  assert.equal(panel.find({ testId: 'clear:host' }), null)
+  await panel.press({ testId: 'query:filters' })
+  await panel.select({ label: 'Project' }, 'acme/beta')
+  await panel.select({ label: 'Host' }, labId)
+  await panel.press({ testId: 'query:reset' })
+  assert.equal(panel.find({ label: 'Host' })?.props.value, 'all')
+  assert.equal(panel.find({ label: 'Project' })?.props.value, 'all')
+  await panel.press({ testId: 'query:filters' })
+  assert.equal(panel.find({ testId: 'query:filters' })?.text, 'Filter')
+  assert.equal(panel.find({ testId: 'filter:attention' })?.props.current, true)
+  assert.equal(panel.find({ label: 'Search issues' })?.props.value, 'Remote approval')
+  assert.ok(panel.find({ type: 'ListItem', text: /Remote approval/ }))
+  assert.equal(reads, 1)
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('host loss and gaps remain visible with snapshot details collapsed', async () => {
+  const snap = multiHostSnapshot()
+  const remote = snap.sourceHealth.hosts!.find(h => h.id === labId)!
+  remote.state = 'unavailable'
+  panel = await mount(panelModule, { locale: 'zh-CN', theme: 'light',
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
+  assert.ok(panel.find({ testId: 'query:snapshot', text: '主机读取失败' }))
+  await panel.press({ testId: 'query:snapshot' })
+  assert.ok(panel.find({ text: 'Lab · 本次读取失败' }))
+  assert.equal(panel.find({ type: 'Callout' }), null)
+  remote.state = 'unknown'
+  remote.observedAt = snap.generatedAt - 300_000
+  await panel.post('issues.updated', snap)
+  assert.ok(panel.find({ testId: 'query:snapshot', text: '数据过期' }))
+  assert.ok(panel.find({ text: 'Lab · 数据过期' }))
+  assert.equal(panel.find({ text: /离线/ }), null)
+  remote.state = 'paired'
+  remote.observedAt = snap.generatedAt
+  remote.agentCoverageMissing = true
+  await panel.post('issues.updated', { ...snap, generatedAt: snap.generatedAt + 1 })
+  assert.ok(panel.find({ testId: 'query:snapshot', text: '覆盖不全' }))
+  assert.ok(panel.find({ text: 'Agent 列表不可用' }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('opening status or managing settings never toggles sync and only the explicit action can write', async () => {
+  const snap = multiHostSnapshot()
+  const writes: unknown[] = []
+  panel = await mount(panelModule, { locale: 'zh-CN', theme: 'dark', host: mockHost({ requests: {
+    'issues.snapshot': () => snap,
+    'issues.githubSync': input => { writes.push(input); return false }
+  } }) })
+  const status = { testId: 'query:snapshot' }
+  const manage = { testId: 'query:settings' }
+  const toggle = { testId: 'sync:toggle' }
+  assert.equal(panel.find(toggle), null)
+  await panel.press(status)
+  assert.ok(panel.find({ text: 'GitHub 同步已关闭' }))
+  assert.equal(panel.find(toggle), null)
+  assert.ok(panel.find({ text: '本机 · 已读取' }))
+  assert.ok(panel.find({ text: 'Lab · 连接未知' }))
+  await panel.press(manage)
+  assert.ok(panel.find({ text: '同步设置' }))
+  assert.ok(panel.find({ text: '开启所有主机的 GitHub 只读同步' }))
+  assert.equal(panel.find(manage), null)
+  await panel.press({ testId: 'query:back' })
+  assert.equal(panel.find(toggle), null)
+  await panel.press(manage)
+  await panel.press({ testId: 'query:filters' })
+  assert.equal(panel.find(toggle), null)
+  await panel.press(status)
+  assert.equal(panel.find(toggle), null)
+  assert.deepEqual(writes, [])
+  await panel.press(manage)
+  await panel.press(toggle)
+  assert.deepEqual(writes, [{ enabled: true, scope: 'all-monitored-issues' }])
+  assert.ok(panel.find({ text: '无法保存 GitHub 同步设置' }))
+  assert.ok(panel.find({ text: 'GitHub 同步已关闭' }))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+})
+
+test('header time comes from successful reads only, with distinct loading, unknown and failed states', async () => {
+  const snap = buildSnapshot()
+  const at = snap.generatedAt - 180_000
+  snap.sourceHealth.lastHostSyncAt = at
+  panel = await mount(panelModule, { locale: 'en-US', theme: 'light', host: mockHost({ requests: {
+    'issues.snapshot': () => snap, 'issues.refresh': () => { throw new Error('test update unavailable') }
+  } }) })
+  const status = { testId: 'query:snapshot' }
+  assert.ok(panel.find({ ...status, text: /Updated/ }))
+  assert.equal(panel.findAll({ type: 'RelativeTime' })[0]?.props.at, at)
+  await panel.post('issues.updated', { ...snap, generatedAt: snap.generatedAt + 1_000 })
+  assert.equal(panel.findAll({ type: 'RelativeTime' })[0]?.props.at, at)
+  await panel.press(status)
+  assert.ok(panel.find({ text: /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/ }))
+  await panel.press(status)
+  await panel.post('issues.updated', { ...snap, loading: true })
+  assert.ok(panel.find({ ...status, text: 'Updating…' }))
+  for (const value of [null, 0, snap.generatedAt + 60_000]) {
+    await panel.post('issues.updated', { ...snap, sourceHealth: { ...snap.sourceHealth, lastHostSyncAt: value } })
+    assert.ok(panel.find({ ...status, text: 'Time unknown' }))
+  }
+  await panel.post('issues.updated', { ...snap, sourceHealth: {
+    ...snap.sourceHealth, host: 'unavailable', cli: 'unavailable'
+  } })
+  assert.ok(panel.find({ ...status, text: 'Update failed' }))
+  await panel.post('issues.updated', snap)
+  await panel.press({ label: 'Refresh' })
+  assert.ok(panel.find({ ...status, text: 'Update failed' }))
+  await panel.press(status)
+  assert.ok(panel.find({ type: 'Callout', text: /test update unavailable/ }))
+  assert.deepEqual(panel.warnings, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('filtered verification age uses that host, not the newer global sync time', async () => {
+  const snap = multiHostSnapshot()
+  const beta = snap.issues.find(i => i.repo === 'beta')!
+  const gh = mergeSnapshot().issues.find(i => i.repo === 'beta')!.github!
+  beta.github = gh
+  const earlier = snap.generatedAt - 65_000
+  beta.githubSources = [{ hostId: 'local', status: gh }, { hostId: labId, status: { ...gh, syncedAt: earlier } }]
+  snap.settings.enableGitHubSync = true
+  snap.sourceHealth.github = 'ok'
+  snap.sourceHealth.lastGitHubSyncAt = snap.generatedAt
+  panel = await mount(panelModule, { locale: 'en-US', theme: 'light',
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
+  await panel.press({ testId: 'query:filters' })
+  await panel.select({ label: 'Host' }, labId)
+  await panel.press({ testId: 'query:snapshot', text: 'Out of date' })
+  assert.ok(panel.find({ text: 'GitHub verified 0/1 · 1 expired' }))
+  assert.ok(panel.findAll({ type: 'RelativeTime' }).some(t => t.props.at === earlier))
+  assert.equal(panel.find({ testId: 'sync:toggle' }), null)
+  assert.ok(panel.find({ text: 'GitHub sync on · Read only' }))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+})
+
+test('the selected host uses its own observation and a missing time never inherits a fresh local clock', async () => {
+  const snap = multiHostSnapshot()
+  const remote = snap.sourceHealth.hosts!.find(h => h.id === labId)!
+  remote.state = 'paired'
+  remote.observedAt = snap.generatedAt - 180_000
+  panel = await mount(panelModule, { locale: 'zh-CN', theme: 'dark',
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
+  await panel.press({ testId: 'query:snapshot' })
+  await panel.press({ testId: 'quick-host' })
+  assert.equal(panel.findAll({ type: 'RelativeTime' })[0]?.props.at, remote.observedAt)
+  await panel.post('issues.updated', { ...snap, sourceHealth: { ...snap.sourceHealth,
+    hosts: snap.sourceHealth.hosts!.map(h => h.id === labId ? { ...h, observedAt: null } : h)
+  } })
+  assert.equal(panel.find({ testId: 'query:snapshot' })?.text, '时间未知')
   assert.deepEqual(panel.errors, [])
 })

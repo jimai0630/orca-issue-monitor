@@ -31,6 +31,7 @@ import {
 } from 'orca'
 import { byHost, hostKey, unknownHost } from './domain/hosts'
 import { hostLabel, hostPicker } from './host-view'
+import { dataDetails, dataIndicator, syncSettings } from './data-status'
 import { classifyIssue, GITHUB_FRESH_MS, type IssueStatus } from './domain/issue-status'
 import { agentMatchesSearch, agentStatus, isStale, providerName } from './domain/agent-display'
 import {
@@ -54,7 +55,6 @@ import type {
 
 const statusTabs = ['all', 'attention', 'progress', 'merge', 'completed'] as const
 type StatusTab = typeof statusTabs[number] | 'start'
-const englishTabWidths = { all: '16%', attention: '19%', progress: '23%', merge: '23%', completed: '19%' } as const
 
 const snapshotAtom = atom<MonitorSnapshot | null>(null)
 const refreshingAtom = atom<boolean>(false)
@@ -64,7 +64,8 @@ const onlyMatchesAtom = atom(false)
 const projectFilterAtom = atom('issueMonitor.projectFilter', 'all', { persist: 'plugin' })
 const hostFilterAtom = atom<string>('all')
 const statusFilterAtom = atom<StatusTab>('all')
-const sourceNoticeOpenAtom = atom<boolean>(false)
+const querySectionAtom = atom<'snapshot' | 'filters' | 'settings' | null>(null)
+const syncErrorAtom = atom(false)
 // Search can reveal a deeply nested session without changing the person's
 // normal repository, card, completed or stale-group expansion choices.
 const disclosureAtom = atom<Record<string, boolean>>({})
@@ -111,14 +112,6 @@ function sourceNotices(snap: MonitorSnapshot, m: Messages) {
     ].filter(Boolean).join(' ')
     notices.push({ status: 'partial', title: m.degradedPartialTitle, body })
   }
-  for (const h of health.hosts ?? []) {
-    if (h.state === 'partial' || h.state === 'unavailable' || (h.state === 'truncated' && h.id !== 'local') ||
-        (h.state === 'unknown' && h.observedAt)) {
-      const body = [m.host.readOnly, h.agentCoverageMissing ? m.host.missingAgents : '',
-        h.unmatchedAgents ? m.host.unmatched(h.unmatchedAgents) : ''].filter(Boolean).join(' · ')
-      notices.push({ status: 'partial', title: hostLabel(h.id, health.hosts ?? [], m) + ' · ' + m.host.state[h.state], body })
-    }
-  }
   if (workflowFeed !== 'disabled' && workflowFeed !== 'ok') {
     notices.push({
       status: workflowFeed,
@@ -126,23 +119,15 @@ function sourceNotices(snap: MonitorSnapshot, m: Messages) {
       body: m.degradedWorkflowBody(health.workflowDegradedReason, health.workflowUnsupportedVersions)
     })
   }
-  if (github !== 'disabled' && github !== 'ok') {
+  if (github !== 'disabled' && github !== 'ok' && !health.githubHosts?.some(s => s.errorKind)) {
     notices.push({
       status: github,
       title: m.degradedGitHubTitle,
-      body: health.githubHosts?.length ? m.githubScope : m.degradedGitHubBody(health.githubErrorKind)
+      body: m.degradedGitHubBody(health.githubErrorKind)
     })
   }
   if (cli === 'disabled') {
     notices.push({ status: cli, title: m.degradedCliDisabledTitle, body: m.degradedCliDisabledBody })
-  }
-  if (!notices.length) {
-    notices.push({
-      status: 'ok',
-      title: m.sourceHealthyTitle,
-      body: health.hosts?.some(h => h.state === 'paired') ? m.host.snapshotHint :
-        m.sourceHealthyBody(workflowFeed === 'ok', github === 'ok')
-    })
   }
   return notices
 }
@@ -164,6 +149,21 @@ function setSearch(value: string): void {
   }
   if (!value.trim()) set(onlyMatchesAtom, false)
   set(searchAtom, value)
+}
+
+function changeScope(project: string, host: string) {
+  dismissAgentSelection()
+  resetPages()
+  set(navChoiceAtom, null)
+  set(navStaleAtom, null)
+  if (project !== read(projectFilterAtom)) set(projectFilterAtom, project)
+  set(hostFilterAtom, host)
+}
+
+function changeStatus(status: StatusTab) {
+  dismissAgentSelection()
+  resetPages()
+  set(statusFilterAtom, status)
 }
 
 function onlyMatchingSessions() {
@@ -329,6 +329,19 @@ async function fetchSnapshot(force = false, localeOverride?: string): Promise<vo
     set(snapshotAtom, next)
   } catch (err) {
     set(loadErrorAtom, err instanceof Error ? err.message : String(err))
+  } finally {
+    set(refreshingAtom, false)
+  }
+}
+
+async function changeGitHubSync(enabled: boolean) {
+  set(refreshingAtom, true)
+  set(syncErrorAtom, false)
+  try {
+    const saved = await plugin.request('issues.githubSync', { enabled, scope: 'all-monitored-issues' })
+    if (!saved) set(syncErrorAtom, true)
+  } catch {
+    set(syncErrorAtom, true)
   } finally {
     set(refreshingAtom, false)
   }
@@ -814,7 +827,10 @@ export default function IssueMonitorPanel() {
   const projectFilter = read(projectFilterAtom)
   const statusFilter = read(statusFilterAtom)
   const hostId = read(hostFilterAtom)
-  const sourceNoticeOpen = read(sourceNoticeOpenAtom)
+  const section = read(querySectionAtom)
+  const sourceNoticeOpen = section === 'snapshot'
+  const settingsOpen = section === 'settings'
+  const filtersOpen = section === 'filters'
   const langOverride = read(languageOverrideAtom)
   const navChoices = read(navChoiceAtom)
   const navStale = read(navStaleAtom)
@@ -834,17 +850,20 @@ export default function IssueMonitorPanel() {
     const group = byHost(issue, hostId)
     return group ? [group] : []
   })
-  const projects = [...new Set(hostIssues.map(projectKey))].sort()
-  const projectOptions = buildProjectOptions(projects, m)
-  const safeProjectValue = projectOptions.some((o) => o.value === projectFilter)
-    ? projectFilter
-    : 'all'
+  const projects = new Set(hostIssues.map(projectKey))
+  // Keep a chosen project visible even if the next host has no matching work.
+  if (hostId !== 'all' && projectFilter !== 'all' && snap?.issues.some(i => projectKey(i) === projectFilter)) {
+    projects.add(projectFilter)
+  }
+  const projectOptions = buildProjectOptions([...projects].sort(), m)
+  const activeProject = projectOptions.find(o => o.value !== 'all' && o.value === projectFilter)
+  const safeProjectValue = activeProject?.value ?? 'all'
 
   // A worktree or an Agent can span several issues. Filter by canonical issue,
   // never by the number of rows in a card. Search does not change tab counts.
   const statuses = new Map<string, IssueStatus>()
   const tabCounts = { all: 0, start: 0, attention: 0, progress: 0, merge: 0, completed: 0, unknown: 0 }
-  const coverage = { fresh: 0, expired: 0, unavailable: 0 }
+  const coverage = { fresh: 0, expired: 0, unavailable: 0, checkedAt: 0 }
   const scoped: IssueGroup[] = []
   if (snap) for (const issue of hostIssues) {
     if (safeProjectValue !== 'all' && projectKey(issue) !== safeProjectValue) continue
@@ -854,8 +873,13 @@ export default function IssueMonitorPanel() {
     const original = originals.get(issue.canonicalKey)!
     const evidence = snap.settings.enableGitHubSync ? { ...original, github: issue.github } : issue
     const status = classifyIssue(evidence, snap.sourceHealth, snap.generatedAt)
+    const checkedAt = issue.github?.syncedAt
+    // A different project's recent check must not reset this scope's clock.
+    if (checkedAt && checkedAt <= snap.generatedAt && issue.github?.issueState !== 'unknown') {
+      coverage.checkedAt = Math.max(coverage.checkedAt, checkedAt)
+    }
     if (status.githubCurrent) coverage.fresh++
-    else if (issue.github?.syncedAt) coverage.expired++
+    else if (checkedAt && (issue.github?.stale || snap.generatedAt - checkedAt >= GITHUB_FRESH_MS)) coverage.expired++
     else coverage.unavailable++
     statuses.set(issue.canonicalKey, status)
     tabCounts.all++
@@ -908,39 +932,30 @@ export default function IssueMonitorPanel() {
   const completedGroups = completedOnly || (showCompletedSection && completedView.open)
     ? groups(filtered.completed) : null
   const activeGroups = groups(visibleActive)
-  const notices = snap ? sourceNotices(snap, m) : []
-  const overallStatus = notices[0]?.status ?? 'ok'
-  const isSourceDegraded = overallStatus !== 'ok'
-  const sourcePillLabel = snap
-    ? isSourceDegraded
-      ? m.sourceStatusNames[overallStatus]
-      : hosts.some(h => h.state === 'paired') ? m.host.snapshot : m.sourceModePill(
-          snap.sourceHealth.workflowFeed === 'ok',
-          snap.sourceHealth.github === 'ok'
-        )
-    : ''
+  const dataScope = { snap, hosts, selected, coverage, unknown: tabCounts.unknown, restricted: !!selected || !!activeProject, m }
+  const changeHost = (id: string) => changeScope(projectFilter, id)
+  const startOnly = statusFilter === 'start'
+  const filterChips = []
+  if (activeProject) filterChips.push({
+    key: 'project', label: activeProject.label,
+    remove: m.removeFilter(m.projectFilterLabel, safeProjectValue), clear: () => changeScope('all', hostId)
+  })
+  if (selected) filterChips.push({
+    key: 'host', label: hostLabel(selected.id, hosts, m),
+    remove: m.removeFilter(m.host.filter, hostLabel(selected.id, hosts, m)), clear: () => changeHost('all')
+  })
+  if (startOnly) filterChips.push({
+    key: 'start', label: m.statusFilterLabels.start + (tabCounts.start ? ' ' + tabCounts.start : ''),
+    remove: m.removeFilter(m.queryFilters, m.issueStates.start), clear: () => changeStatus('all')
+  })
 
   return (
     <Stack gap="sm">
       <Row justify="between" align="center" gap="xs">
-        <Row align="center" gap="xs" wrap>
-          <Heading level={2}>{m.panelTitle}</Heading>
-          {snap ? (
-            <Box background={sourceTone(overallStatus)} radius="full" border={sourceTone(overallStatus)}>
-              <Button
-                size="xs"
-                variant="ghost"
-                tone={sourceTone(overallStatus)}
-                icon={sourceNoticeOpen ? 'collapse' : isSourceDegraded ? 'warning' : 'check'}
-                tooltip={m.sourceStatusTooltip}
-                onPress={() => set(sourceNoticeOpenAtom, !sourceNoticeOpen)}
-              >
-                {sourcePillLabel}
-              </Button>
-            </Box>
-          ) : null}
-        </Row>
+        <Heading level={2}>{m.panelTitle}</Heading>
         <Row gap="xs" align="center">
+          {dataIndicator(dataScope, refreshing, !!loadError, sourceNoticeOpen || settingsOpen,
+            () => set(querySectionAtom, sourceNoticeOpen || settingsOpen ? null : 'snapshot'))}
           <Button size="xs" variant="ghost" onPress={() => toggleLocale(locale)}>
             {m.languageToggleLabel}
           </Button>
@@ -956,59 +971,34 @@ export default function IssueMonitorPanel() {
         </Row>
       </Row>
 
-      {loadError ? (
+      {sourceNoticeOpen && loadError ? (
         <Callout tone="danger" icon="error" title={m.degradedHostTitle}>
           <Text size="xs">{loadError}</Text>
         </Callout>
       ) : null}
 
-      {sourceNoticeOpen && notices.map(({ status, title, body }) => (
+      {sourceNoticeOpen && snap && sourceNotices(snap, m).map(({ status, title, body }) => (
         <Callout
           key={title}
           tone={sourceTone(status)}
-          icon={status === 'unavailable' ? 'error' : status === 'ok' ? 'info' : 'warning'}
+          icon={status === 'unavailable' ? 'error' : 'warning'}
           title={title}
         >
           <Text size="xs">{body}</Text>
         </Callout>
       ))}
 
-      {sourceNoticeOpen && snap ? (
-        <Stack gap="xs">
-          {snap.sourceHealth.github === 'ok' || snap.sourceHealth.github === 'disabled' || !snap.sourceHealth.githubHosts?.length
-            ? <Text size="xs" muted>{m.githubScope}</Text> : null}
-          {snap.sourceHealth.githubHosts?.map(source => {
-            const records = snap.issues.flatMap(i => i.githubSources?.filter(s => s.hostId === source.hostId) ?? [])
-            const expired = records.filter(s => s.status.syncedAt && (s.status.stale ||
-              snap.generatedAt - s.status.syncedAt >= GITHUB_FRESH_MS)).length
-            const unavailable = records.filter(s => !s.status.syncedAt).length
-            return (
-              <Stack key={source.hostId} gap="xs">
-                <Text size="xs">{hostLabel(source.hostId, hosts, m)} · {m.githubCoverage(
-                  records.length - expired - unavailable, records.length, unavailable, expired)}</Text>
-                {source.errorKind ? <Text size="xs" muted>{m.degradedGitHubBody(source.errorKind)}</Text> : null}
-              </Stack>
-            )
-          })}
-          <Button size="xs" variant="outline" disabled={refreshing}
-            onPress={async () => {
-              set(refreshingAtom, true)
-              set(loadErrorAtom, null)
-              try {
-                const saved = await plugin.request('issues.githubSync', {
-                  enabled: !snap.settings.enableGitHubSync, scope: 'all-monitored-issues'
-                })
-                if (!saved) set(loadErrorAtom, m.githubSettingError)
-              } catch {
-                set(loadErrorAtom, m.githubSettingError)
-              } finally {
-                set(refreshingAtom, false)
-              }
-            }}>
-            {m.githubToggle(snap.settings.enableGitHubSync)}
-          </Button>
-        </Stack>
-      ) : null}
+      {sourceNoticeOpen ? dataDetails(dataScope, id => {
+        changeHost(id)
+        set(querySectionAtom, null)
+      }, () => {
+        set(syncErrorAtom, false)
+        set(querySectionAtom, 'settings')
+      }) : null}
+
+      {settingsOpen && snap ? syncSettings(snap.settings.enableGitHubSync, refreshing, read(syncErrorAtom),
+        () => set(querySectionAtom, 'snapshot'),
+        () => void changeGitHubSync(!snap.settings.enableGitHubSync), m) : null}
 
       {navChoices && navChoices.length > 0 ? (
         <Card title={m.chooseDestinationTitle} description={m.chooseDestinationBody}>
@@ -1088,91 +1078,82 @@ export default function IssueMonitorPanel() {
             onChange={setSearch}
           />
         </Box>
-        <Box width="46%" maxWidth={166} shrink={false}>
-          <Select
-            label={m.projectFilterLabel}
-            labelHidden
-            value={safeProjectValue}
-            options={projectOptions}
-            onChange={(value) => {
-              dismissAgentSelection()
-              resetPages()
-              set(projectFilterAtom, value)
-            }}
-          />
+        <Box shrink={false}>
+          <Button key="query:filters" icon="filter" size="sm" variant="outline"
+            tone={filtersOpen || filterChips.length ? 'accent' : 'neutral'}
+            onPress={() => set(querySectionAtom, filtersOpen ? null : 'filters')}>
+            {m.queryFilters + (filterChips.length ? ' ' + filterChips.length : '')}
+          </Button>
         </Box>
       </Box>
 
-      {snap && hosts.length ? hostPicker(hosts, selected, id => {
-        dismissAgentSelection()
-        resetPages()
-        set(navChoiceAtom, null)
-        set(navStaleAtom, null)
-        set(hostFilterAtom, id)
-      }, m) : null}
+      {filtersOpen ? (
+        <Box gap="xs" border radius="md" padding="sm">
+          <Box columns={2} gap="sm">
+            <Select label={m.projectFilterLabel} value={safeProjectValue} options={projectOptions}
+              onChange={value => changeScope(value, hostId)} />
+            {hostPicker(hosts, selected, changeHost, m)}
+          </Box>
+          <Row align="center" justify="between" gap="xs">
+            <List label={m.statusFilterTooltips.start}>
+              <ListItem key="filter:start" current={startOnly}
+                onPress={() => changeStatus(startOnly ? 'all' : 'start')}>
+                <Text size="xs" tone={startOnly ? 'accent' : 'neutral'}>
+                  {m.statusFilterLabels.start + (tabCounts.start ? ' ' + tabCounts.start : '')}
+                </Text>
+              </ListItem>
+            </List>
+            <Row gap="xs">
+              <Button key="query:reset" size="xs" variant="ghost" disabled={!filterChips.length}
+                onPress={() => {
+                  changeScope('all', 'all')
+                  if (startOnly) changeStatus('all')
+                }}>{m.resetScope}</Button>
+              <Button key="query:collapse" size="xs" variant="outline"
+                onPress={() => set(querySectionAtom, null)}>{m.collapseFilters}</Button>
+            </Row>
+          </Row>
+        </Box>
+      ) : filterChips.length ? (
+        <Row gap="xs" wrap>
+          {filterChips.map(chip => (
+            <Box key={chip.key} direction="row" align="center" gap="xs" maxWidth="100%"
+              background="accent" radius="full" paddingX="xs">
+              <Box minWidth={0}><Text size="xs" tone="accent" truncate>{chip.label}</Text></Box>
+              <Box shrink={false}>
+                <IconButton key={'clear:' + chip.key} icon="close" size="xs" variant="ghost" tone="accent"
+                  label={chip.remove} tooltip={chip.remove} onPress={chip.clear} />
+              </Box>
+            </Box>
+          ))}
+        </Row>
+      ) : null}
 
       {snap ? (
         <Box direction="row" gap="none" border background="muted" radius="md">
-          {statusTabs.map((tab) => {
-            const selected = statusFilter === tab
+          {statusTabs.map(tab => {
+            const current = statusFilter === tab
             const count = tabCounts[tab]
-            const tone = tab === 'attention' ? 'warning' : tab === 'progress' ? 'accent' :
-              tab === 'merge' ? 'success' : 'neutral'
+            const label = m.statusFilterLabels[tab]
+            // Reserve space for digits only on populated tabs, then share the remaining width.
+            const width = label.length * (locale === 'zh-CN' ? 12 : 6.5) + (count ? 4 + String(count).length * 7 : 0)
             return (
-              <Box key={tab} width={locale === 'zh-CN' ? '20%' : englishTabWidths[tab]} minWidth={0}>
-                <List label={m.statusFilterTooltips[tab]}>
-                  <ListItem
-                    key={`filter:${tab}`}
-                    current={selected}
-                    onPress={() => {
-                      dismissAgentSelection()
-                      resetPages()
-                      set(statusFilterAtom, tab)
-                    }}
-                  >
-                    <Stack align="center" gap="none">
-                      <Text size="xs" weight={selected ? 'semibold' : 'regular'} muted={!selected} truncate>
-                        {m.statusFilterLabels[tab]}
-                      </Text>
-                      <Box
-                        radius="sm"
-                        background={count > 0 && tone !== 'neutral' ? tone : 'muted'}
-                        paddingX="xs"
-                        shrink={false}
-                      >
-                        <Text size="xs" tone={count > 0 ? tone : 'neutral'}>{count}</Text>
+              <Box key={tab} width={width} grow minWidth={0}>
+                <List label={m.statusFilterTooltips[tab] + ' · ' + count}>
+                  <ListItem key={'filter:' + tab} current={current} onPress={() => changeStatus(tab)}>
+                    <Box direction="row" justify="center" minWidth={0}>
+                      <Box shrink={false}>
+                        <Text size="xs" weight={current ? 'semibold' : 'regular'} muted={!current}>
+                          {label + (count ? ' ' + count : '')}
+                        </Text>
                       </Box>
-                    </Stack>
+                    </Box>
                   </ListItem>
                 </List>
               </Box>
             )
           })}
         </Box>
-      ) : null}
-
-      {snap && !snap.loading && (tabCounts.start > 0 || statusFilter === 'start') ? (
-        <List label={m.statusFilterTooltips.start}>
-          <ListItem
-            key="filter:start"
-            current={statusFilter === 'start'}
-            onPress={() => {
-              dismissAgentSelection()
-              resetPages()
-              set(statusFilterAtom, statusFilter === 'start' ? 'all' : 'start')
-            }}
-          >
-            <Text size="xs" weight={statusFilter === 'start' ? 'semibold' : 'regular'}>
-              {m.statusFilterLabels.start + ' ' + tabCounts.start}
-            </Text>
-          </ListItem>
-        </List>
-      ) : null}
-      {snap?.settings.enableGitHubSync && !snap.loading && tabCounts.all > 0 ? (
-        <Text size="xs" muted>{m.githubCoverage(coverage.fresh, tabCounts.all, coverage.unavailable, coverage.expired)}</Text>
-      ) : null}
-      {snap && !snap.loading && tabCounts.unknown > 0 ? (
-        <Text size="xs" muted>{m.unknownCount(tabCounts.unknown)}</Text>
       ) : null}
 
       {query && !/^is:(waiting|stale)$/.test(query) &&
@@ -1235,8 +1216,7 @@ export default function IssueMonitorPanel() {
             variant="outline"
             onPress={() => {
               setSearch('')
-              set(projectFilterAtom, 'all')
-              set(hostFilterAtom, 'all')
+              changeScope('all', 'all')
               set(statusFilterAtom, 'all')
             }}
           >
