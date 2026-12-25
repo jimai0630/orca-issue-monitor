@@ -35,6 +35,11 @@ export interface RawGitHubPr {
   closingIssueNumbers: number[]
   mentionedIssueNumbers?: number[]
   checks: RawGitHubCheck[]
+  headRefOid?: string
+  checksOid?: string
+  mergeable?: string
+  mergeStateStatus?: string
+  reviewDecision?: string | null
   rollupState?: 'SUCCESS' | 'PENDING' | 'EXPECTED' | 'FAILURE' | 'ERROR' | null
 }
 
@@ -45,6 +50,7 @@ export interface RawGitHubIssueRecord {
   title: string | null
   url: string | null
   linkedPrNumbers?: number[]
+  linksIncomplete?: boolean
 }
 
 export interface RawGitHubRepoSnapshot {
@@ -52,6 +58,9 @@ export interface RawGitHubRepoSnapshot {
   repoFullName: string
   syncedAt: number
   issues: Map<number, RawGitHubIssueRecord>
+  issueErrors?: Map<number, GitHubErrorKind>
+  candidateErrors?: Map<number, GitHubErrorKind>
+  issueScoped?: boolean
   pullRequests: RawGitHubPr[]
   stale: boolean
   errorKind: GitHubErrorKind | null
@@ -84,22 +93,23 @@ export function deriveCiState(pr: Pick<RawGitHubPr, 'checks' | 'rollupState'>): 
   failedChecks.sort((a, b) => a.localeCompare(b))
   pendingChecks.sort((a, b) => a.localeCompare(b))
 
-  if (failedChecks.length > 0) return { ciState: 'failing', failedChecks, pendingChecks }
-  if (pendingChecks.length > 0) return { ciState: 'pending', failedChecks, pendingChecks }
-  if (passingCount > 0) return { ciState: 'passing', failedChecks, pendingChecks }
+  // Prefer a failing or pending rollup even if a fixture supplies only green contexts.
+  const rollup = pr.rollupState
+  const ciState = failedChecks.length || rollup === 'FAILURE' || rollup === 'ERROR' ? 'failing'
+    : pendingChecks.length || rollup === 'PENDING' || rollup === 'EXPECTED' ? 'pending'
+    : passingCount || rollup === 'SUCCESS' ? 'passing' : 'none'
+  return { ciState, failedChecks, pendingChecks }
+}
 
-  switch (pr.rollupState) {
-    case 'FAILURE':
-    case 'ERROR':
-      return { ciState: 'failing', failedChecks, pendingChecks }
-    case 'PENDING':
-    case 'EXPECTED':
-      return { ciState: 'pending', failedChecks, pendingChecks }
-    case 'SUCCESS':
-      return { ciState: 'passing', failedChecks, pendingChecks }
-    default:
-      return { ciState: 'none', failedChecks, pendingChecks }
-  }
+function mergeGate(pr: RawGitHubPr, ci: GitHubCiState): GitHubPrSummary['mergeGate'] {
+  if (pr.state !== 'OPEN') return 'unverified'
+  if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY') return 'conflict'
+  if (pr.reviewDecision === 'CHANGES_REQUESTED') return 'changes-requested'
+  if (pr.isDraft !== false || pr.mergeable !== 'MERGEABLE' || pr.mergeStateStatus !== 'CLEAN' ||
+      pr.reviewDecision !== 'APPROVED' ||
+      !pr.headRefOid || pr.headRefOid !== pr.checksOid ||
+      ci !== 'passing' || pr.rollupState !== 'SUCCESS') return 'unverified'
+  return 'ready'
 }
 
 function prSortScore(pr: GitHubPrSummary): number {
@@ -125,12 +135,19 @@ function toPrSummary(
   matchConfidence: GitHubPrSummary['matchConfidence']
 ): GitHubPrSummary {
   const { ciState, failedChecks, pendingChecks } = deriveCiState(pr)
+  const sameHead = !pr.headRefOid || pr.checksOid === pr.headRefOid
   return {
     number: pr.number,
     title: pr.title,
     url: pr.url,
     state: mapRawPrState(pr),
-    ciState,
+    ciState: sameHead ? ciState : 'unknown',
+    headSha: pr.headRefOid ?? null,
+    ...(pr.reviewDecision !== undefined ? { reviewDecision: pr.reviewDecision } : {}),
+    ...(pr.mergeable ? { mergeable: pr.mergeable } : {}),
+    ...(pr.mergeStateStatus ? { mergeStateStatus: pr.mergeStateStatus } : {}),
+    checksMatchHead: !!pr.headRefOid && pr.checksOid === pr.headRefOid,
+    mergeGate: matchConfidence === 'explicit-link' ? mergeGate(pr, ciState) : 'unverified',
     headRepoFullName: pr.headRepoFullName,
     headBranch: pr.headBranch,
     matchConfidence,
@@ -185,7 +202,7 @@ export function reconcileGitHubIssueStatus(
   )
 
   const issueRecord = repoSnapshot.issues.get(issueNumber) ?? null
-  if (!issueRecord && repoSnapshot.errorKind && repoSnapshot.pullRequests.length === 0) {
+  if (!issueRecord) {
     return {
       issueState: 'unknown',
       issueClosedReason: null,
@@ -194,27 +211,25 @@ export function reconcileGitHubIssueStatus(
       primaryPr: null,
       deliveryPhase: 'unavailable',
       hasRemainingWorkflowBlocker,
-      stale: repoSnapshot.stale,
-      syncedAt: repoSnapshot.syncedAt || null,
-      errorKind: repoSnapshot.errorKind
+      stale: false,
+      syncedAt: null,
+      errorKind: repoSnapshot.issueErrors?.get(issueNumber) ?? repoSnapshot.errorKind ?? 'query-failed'
     }
   }
 
-  const issueState: GitHubIssueState = issueRecord
-    ? issueRecord.state === 'CLOSED'
-      ? 'closed'
-      : 'open'
-    : 'unknown'
+  const issueState: GitHubIssueState = issueRecord.state === 'CLOSED' ? 'closed' : 'open'
 
   // Collect explicit PR numbers from local Orca links, workflow candidate, and GitHub issue links
   const explicitPrNumbers = new Set<number>()
   for (const wt of worktrees) {
     for (const pr of wt.pullRequests) {
-      if (pr.repoFullName.toLowerCase() === repoFullName.toLowerCase()) {
+      if (!wt.stale && pr.host.toLowerCase() === repoSnapshot.host.toLowerCase() &&
+          pr.repoFullName.toLowerCase() === repoFullName.toLowerCase()) {
         explicitPrNumbers.add(pr.number)
       }
     }
   }
+  const registered = new Set(explicitPrNumbers)
   if (workflow?.candidate?.existingPrNumber) {
     explicitPrNumbers.add(workflow.candidate.existingPrNumber)
   }
@@ -225,7 +240,7 @@ export function reconcileGitHubIssueStatus(
   // Collect local non-default branch names for exact (headRepo, headBranch) matching
   const localBranches = new Set<string>()
   for (const wt of worktrees) {
-    if (wt.branch && !DEFAULT_BRANCHES.has(wt.branch.toLowerCase())) {
+    if (!wt.stale && wt.branch && !DEFAULT_BRANCHES.has(wt.branch.toLowerCase())) {
       localBranches.add(wt.branch)
     }
   }
@@ -237,14 +252,22 @@ export function reconcileGitHubIssueStatus(
   const explicitMatched: GitHubPrSummary[] = []
   const branchExactMatched: GitHubPrSummary[] = []
   const ambiguousMatched: GitHubPrSummary[] = []
-  const seenPrNumbers = new Set<number>()
 
   for (const pr of repoSnapshot.pullRequests) {
+    // The scoped query returns a union of the monitored issues' linked PRs.
+    // Include only this issue's closing links and scoped worktree registrations.
+    // A registration never becomes a GitHub closing relationship.
+    if (repoSnapshot.issueScoped && !issueRecord.linkedPrNumbers?.includes(pr.number) && !registered.has(pr.number)) continue
     const isExplicit =
       explicitPrNumbers.has(pr.number) || pr.closingIssueNumbers.includes(issueNumber)
     if (isExplicit) {
-      seenPrNumbers.add(pr.number)
-      explicitMatched.push(toPrSummary(pr, 'explicit-link'))
+      const summary = toPrSummary(pr, 'explicit-link')
+      // Preserve both origins when a registered PR also closes this issue.
+      summary.linkedByGitHub = !!issueRecord?.linkedPrNumbers?.includes(pr.number) ||
+        pr.closingIssueNumbers.includes(issueNumber)
+      summary.registeredOnWorktree = !!repoSnapshot.issueScoped && registered.has(pr.number)
+      if (!summary.linkedByGitHub && !summary.registeredOnWorktree) summary.mergeGate = 'unverified'
+      explicitMatched.push(summary)
       continue
     }
 
@@ -253,7 +276,6 @@ export function reconcileGitHubIssueStatus(
       pr.headRepoFullName !== null && pr.headRepoFullName.toLowerCase() === targetRepoLower
 
     if (headBranchMatches && headRepoMatches) {
-      seenPrNumbers.add(pr.number)
       branchExactMatched.push(toPrSummary(pr, 'exact-head-branch'))
       continue
     }
@@ -261,7 +283,6 @@ export function reconcileGitHubIssueStatus(
     // Branch matches from a DIFFERENT head repo (fork/repo mismatch), OR PR merely mentions the issue without closing link
     const mentionsIssue = pr.mentionedIssueNumbers?.includes(issueNumber) ?? false
     if (headBranchMatches || mentionsIssue) {
-      seenPrNumbers.add(pr.number)
       ambiguousMatched.push(toPrSummary(pr, 'ambiguous'))
     }
   }
@@ -308,7 +329,7 @@ export function reconcileGitHubIssueStatus(
       } else if (primaryPr.ciState === 'pending') {
         deliveryPhase = 'waiting-checks'
       } else {
-        deliveryPhase = 'awaiting-merge'
+        deliveryPhase = primaryPr.mergeGate === 'ready' ? 'awaiting-merge' : 'open-unverified'
       }
     } else {
       // closed-unmerged
@@ -326,7 +347,12 @@ export function reconcileGitHubIssueStatus(
 
   return {
     issueState,
-    issueClosedReason: issueRecord?.stateReason ?? null,
+    issueClosedReason: issueRecord.stateReason,
+    linksIncomplete: !!issueRecord.linksIncomplete,
+    candidateErrors: repoSnapshot.issueScoped ? [...registered].flatMap(number =>
+      matchedPrs.some(p => p.number === number) ? [] : [
+        { number, kind: repoSnapshot.candidateErrors?.get(number) ?? 'query-failed' as const }
+      ]) : [],
     matchedPrs,
     ambiguousPrs,
     primaryPr,

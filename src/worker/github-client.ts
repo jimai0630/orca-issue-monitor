@@ -9,6 +9,7 @@ import type {
   RawGitHubPr,
   RawGitHubRepoSnapshot
 } from '../domain/github-reconcile'
+import { GITHUB_FRESH_MS } from '../domain/issue-status'
 import type { GitHubErrorKind, SourceStatus } from '../protocol'
 
 export interface GitHubIssueQueryTarget {
@@ -17,6 +18,7 @@ export interface GitHubIssueQueryTarget {
   repo: string
   repoFullName: string
   number: number
+  candidates?: readonly number[]
 }
 
 export interface GhExecResult {
@@ -41,12 +43,11 @@ export interface GitHubSyncResult {
   queriesExecuted: number
 }
 
-const DEFAULT_CACHE_TTL_MS = 60_000
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 120_000
 const DEFAULT_TIMEOUT_MS = 8_000
 const MAX_ISSUES_PER_BATCH = 25
 
-export const defaultGhExecutor: GhExecutor = async ({ ghPath, args, timeoutMs }) => {
+const runGh: GhExecutor = async ({ ghPath, args, timeoutMs }) => {
   const executable = ghPath.trim().length > 0 ? ghPath.trim() : 'gh'
   return new Promise<GhExecResult>((resolve) => {
     execFile(
@@ -74,14 +75,31 @@ export const defaultGhExecutor: GhExecutor = async ({ ghPath, args, timeoutMs })
   })
 }
 
+// A local worktree must not choose an arbitrary endpoint for local gh
+// credentials. Enterprise sites require a locally configured gh account.
+export const defaultGhExecutor: GhExecutor = async options => {
+  const host = options.args[options.args.indexOf('--hostname') + 1]
+  if (host !== 'github.com') {
+    const configured = await runGh({ ...options, args: ['config', 'get', 'user', '--host', host] })
+    if (!configured.ok || !configured.stdout.trim()) {
+      return { ok: false, stdout: '', stderr: 'not logged in', errorCode: configured.errorCode }
+    }
+  }
+  return runGh(options)
+}
+
 export function classifyGitHubError(
   stderr: string,
   errorCode?: string | number | null,
   killed?: boolean
 ): GitHubErrorKind {
+  if (errorCode === 'HOST_UNAVAILABLE') return 'host-unavailable'
   if (errorCode === 'ENOENT') return 'cli-not-found'
   const lower = stderr.toLowerCase()
+  if (lower.includes('could not resolve to a') || lower.includes('not_found') ||
+      lower.includes('http 404')) return 'not-found'
   if (
+    lower.includes('rate_limited') ||
     lower.includes('rate limit') ||
     lower.includes('secondary rate') ||
     lower.includes('http 429') ||
@@ -125,7 +143,7 @@ export function classifyGitHubError(
   return 'query-failed'
 }
 
-function buildBatchedRepoGraphQLQuery(issueNumbers: readonly number[]): string {
+export function buildBatchedRepoGraphQLQuery(issueNumbers: readonly number[], candidates: readonly number[] = []): string {
   const issueFields = issueNumbers
     .map(
       (num) => `
@@ -133,10 +151,9 @@ function buildBatchedRepoGraphQLQuery(issueNumbers: readonly number[]): string {
       number
       state
       stateReason
-      title
-      url
-      closedByPullRequestsReferences(first: 10) {
-        nodes { number }
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+        pageInfo { hasNextPage }
+        nodes { ...DeliveryPr }
       }
     }`
     )
@@ -145,34 +162,25 @@ function buildBatchedRepoGraphQLQuery(issueNumbers: readonly number[]): string {
   return `
 query($owner: String!, $repo: String!) {
   repository(owner: $owner, name: $repo) {
-    ${issueFields}
-    pullRequests(first: 40, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes {
-        number
-        title
-        url
-        isDraft
-        state
-        headRefName
-        headRepository { nameWithOwner }
-        closingIssuesReferences(first: 10) {
-          nodes { number }
-        }
-        commits(last: 1) {
-          nodes {
-            commit {
-              statusCheckRollup {
-                state
-                contexts(first: 30) {
-                  nodes {
-                    __typename
-                    ... on CheckRun { name status conclusion }
-                    ... on StatusContext { context state }
-                  }
-                }
-              }
-            }
-          }
+    ${issueFields}${candidates.map(n => `\n    p_${n}: pullRequest(number: ${n}) { ...DeliveryPr }`).join('')}
+  }
+}
+fragment DeliveryPr on PullRequest {
+  repository { nameWithOwner }
+  number
+  url
+  isDraft
+  state
+  mergeable
+  mergeStateStatus
+  reviewDecision
+  headRefOid
+  commits(last: 1) {
+    nodes {
+      commit {
+        oid
+        statusCheckRollup {
+          state
         }
       }
     }
@@ -232,7 +240,7 @@ interface RawGraphQLResponse {
   data?: {
     repository?: Record<string, unknown> | null
   }
-  errors?: Array<{ message?: string; type?: string }>
+  errors?: Array<{ message?: string; type?: string; path?: unknown[] }>
 }
 
 export function parseBatchedRepoGraphQLResponse(
@@ -240,7 +248,8 @@ export function parseBatchedRepoGraphQLResponse(
   host: string,
   repoFullName: string,
   issueNumbers: readonly number[],
-  syncedAt: number
+  syncedAt: number,
+  candidates: readonly number[] = []
 ):
   | { ok: true; snapshot: RawGitHubRepoSnapshot }
   | { ok: false; errorKind: GitHubErrorKind } {
@@ -252,16 +261,29 @@ export function parseBatchedRepoGraphQLResponse(
   }
 
   const repo = parsed?.data?.repository
-  if (!repo) {
-    const errMsg = parsed?.errors?.map((e) => `${e.type ?? ''} ${e.message ?? ''}`).join('; ') ?? ''
-    if (errMsg) {
-      return { ok: false, errorKind: classifyGitHubError(errMsg) }
+  // gh can exit nonzero for one inaccessible alias in an otherwise valid
+  // response. Discard that alias completely. Unscoped errors fail the batch.
+  const issueErrors = new Map<number, GitHubErrorKind>()
+  const candidateErrors = new Map<number, GitHubErrorKind>()
+  for (const error of Array.isArray(parsed?.errors) ? parsed.errors : []) {
+    const errorKind = classifyGitHubError(`${error?.type ?? ''} ${error?.message ?? ''}`)
+    const candidate = candidates.find(num => error?.path?.[1] === `p_${num}`)
+    if (candidate && repo && error.path?.[0] === 'repository' && errorKind !== 'rate-limited') {
+      candidateErrors.set(candidate, errorKind)
+      continue
     }
-    return { ok: false, errorKind: 'query-failed' }
+    const n = issueNumbers.find(num => error?.path?.[1] === `i_${num}`)
+    if (!repo || !n || error.path?.[0] !== 'repository' || errorKind === 'rate-limited') {
+      return { ok: false, errorKind }
+    }
+    issueErrors.set(n, errorKind)
   }
+  if (!repo) return { ok: false, errorKind: 'query-failed' }
 
   const issues = new Map<number, RawGitHubIssueRecord>()
+  const rawPrNodes = new Map<number, Record<string, unknown>>()
   for (const num of issueNumbers) {
+    if (issueErrors.has(num)) continue
     const rawIssue = repo[`i_${num}`] as
       | {
           number?: number
@@ -269,14 +291,27 @@ export function parseBatchedRepoGraphQLResponse(
           stateReason?: string | null
           title?: string | null
           url?: string | null
-          closedByPullRequestsReferences?: { nodes?: Array<{ number?: number }> }
+          closedByPullRequestsReferences?: {
+            pageInfo?: { hasNextPage?: boolean }
+            nodes?: Array<{ number?: number; repository?: { nameWithOwner?: string } }>
+          }
         }
       | null
       | undefined
-    if (!rawIssue || typeof rawIssue.number !== 'number') continue
-    const linkedPrNumbers = (rawIssue.closedByPullRequestsReferences?.nodes ?? [])
-      .map((n) => n?.number)
-      .filter((n): n is number => typeof n === 'number' && n > 0)
+    if (!rawIssue || rawIssue.number !== num ||
+        (rawIssue.state !== 'OPEN' && rawIssue.state !== 'CLOSED')) continue
+    const links = rawIssue.closedByPullRequestsReferences
+    const linkedPrNumbers: number[] = []
+    let linksIncomplete = !Array.isArray(links?.nodes) || links?.pageInfo?.hasNextPage === true
+    for (const node of Array.isArray(links?.nodes) ? links.nodes : []) {
+      if (!node?.number || !Number.isSafeInteger(node.number) ||
+          node.repository?.nameWithOwner?.toLowerCase() !== repoFullName.toLowerCase()) {
+        linksIncomplete = true
+        continue
+      }
+      rawPrNodes.set(node.number, node)
+      linkedPrNumbers.push(node.number)
+    }
 
     issues.set(rawIssue.number, {
       number: rawIssue.number,
@@ -284,61 +319,67 @@ export function parseBatchedRepoGraphQLResponse(
       stateReason: rawIssue.stateReason ?? null,
       title: rawIssue.title ?? null,
       url: rawIssue.url ?? null,
-      linkedPrNumbers
+      linkedPrNumbers, linksIncomplete
     })
   }
 
-  const rawPrNodes = (
-    repo.pullRequests as { nodes?: Array<Record<string, unknown>> } | undefined
-  )?.nodes
-  const pullRequests: RawGitHubPr[] = []
-
-  if (Array.isArray(rawPrNodes)) {
-    for (const node of rawPrNodes) {
-      if (!node || typeof node.number !== 'number' || typeof node.url !== 'string') continue
-      const closingNodes = (
-        node.closingIssuesReferences as { nodes?: Array<{ number?: number }> } | undefined
-      )?.nodes
-      const closingIssueNumbers = Array.isArray(closingNodes)
-        ? closingNodes
-            .map((n) => n?.number)
-            .filter((n): n is number => typeof n === 'number' && n > 0)
-        : []
-
-      const commitsNodes = (
-        node.commits as
-          | {
-              nodes?: Array<{
-                commit?: {
-                  statusCheckRollup?: {
-                    state?: RawGitHubPr['rollupState']
-                    contexts?: { nodes?: GraphQLContextNode[] }
-                  } | null
-                }
-              }>
-            }
-          | undefined
-      )?.nodes
-      const rollup = commitsNodes?.[0]?.commit?.statusCheckRollup ?? null
-
-      const headRepoObj = node.headRepository as { nameWithOwner?: string | null } | null | undefined
-      const stateRaw = typeof node.state === 'string' ? node.state.toUpperCase() : 'OPEN'
-      const state: RawGitHubPr['state'] =
-        stateRaw === 'MERGED' ? 'MERGED' : stateRaw === 'CLOSED' ? 'CLOSED' : 'OPEN'
-
-      pullRequests.push({
-        number: node.number,
-        title: typeof node.title === 'string' ? node.title : null,
-        url: node.url,
-        isDraft: node.isDraft === true,
-        state,
-        headRepoFullName: headRepoObj?.nameWithOwner ?? null,
-        headBranch: typeof node.headRefName === 'string' ? node.headRefName : null,
-        closingIssueNumbers,
-        checks: parseGraphQLChecks(rollup?.contexts?.nodes),
-        rollupState: rollup?.state ?? null
-      })
+  for (const n of candidates) {
+    if (candidateErrors.has(n)) continue
+    const node = repo[`p_${n}`] as { number?: number; repository?: { nameWithOwner?: string } } | null
+    if (!node || node.number !== n || node.repository?.nameWithOwner?.toLowerCase() !== repoFullName.toLowerCase()) {
+      candidateErrors.set(n, node ? 'query-failed' : 'not-found')
+      continue
     }
+    rawPrNodes.set(n, node)
+  }
+  const pullRequests: RawGitHubPr[] = []
+  for (const node of rawPrNodes.values()) {
+    if (typeof node.number !== 'number' || typeof node.url !== 'string') continue
+    const commitsNodes = (
+      node.commits as
+        | {
+            nodes?: Array<{
+              commit?: {
+                oid?: string
+                statusCheckRollup?: {
+                  state?: RawGitHubPr['rollupState']
+                  contexts?: { nodes?: GraphQLContextNode[] }
+                } | null
+              }
+            }>
+          }
+        | undefined
+    )?.nodes
+    const rollup = commitsNodes?.[0]?.commit?.statusCheckRollup ?? null
+
+    const headRepoObj = node.headRepository as { nameWithOwner?: string | null } | null | undefined
+    const state = node.state
+    if (state !== 'MERGED' && state !== 'CLOSED' && state !== 'OPEN') continue
+    if (typeof node.isDraft !== 'boolean') continue
+
+    pullRequests.push({
+      number: node.number,
+      title: typeof node.title === 'string' ? node.title : null,
+      url: node.url,
+      isDraft: node.isDraft,
+      headRefOid: typeof node.headRefOid === 'string' ? node.headRefOid : undefined,
+      checksOid: commitsNodes?.[0]?.commit?.oid,
+      mergeable: typeof node.mergeable === 'string' ? node.mergeable : undefined,
+      mergeStateStatus: typeof node.mergeStateStatus === 'string' ? node.mergeStateStatus : undefined,
+      reviewDecision: typeof node.reviewDecision === 'string' || node.reviewDecision === null
+        ? node.reviewDecision : undefined,
+      state,
+      headRepoFullName: headRepoObj?.nameWithOwner ?? null,
+      headBranch: typeof node.headRefName === 'string' ? node.headRefName : null,
+      closingIssueNumbers: [],
+      checks: parseGraphQLChecks(rollup?.contexts?.nodes),
+      rollupState: rollup?.state ?? null
+    })
+  }
+  const seen = new Set(pullRequests.map(p => p.number))
+  for (const n of candidates) if (!seen.has(n) && !candidateErrors.has(n)) candidateErrors.set(n, 'query-failed')
+  for (const issue of issues.values()) {
+    if (issue.linkedPrNumbers?.some(n => !seen.has(n))) issue.linksIncomplete = true
   }
 
   return {
@@ -347,7 +388,7 @@ export function parseBatchedRepoGraphQLResponse(
       host,
       repoFullName,
       syncedAt,
-      issues,
+      issues, issueErrors, candidateErrors, issueScoped: true,
       pullRequests,
       stale: false,
       errorKind: null
@@ -373,7 +414,7 @@ export class GitHubStatusClient {
   }) {
     this.executor = options?.executor ?? defaultGhExecutor
     this.now = options?.now ?? (() => Date.now())
-    this.cacheTtlMs = options?.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
+    this.cacheTtlMs = options?.cacheTtlMs ?? GITHUB_FRESH_MS
     this.rateLimitBackoffMs = options?.rateLimitBackoffMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS
     this.timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
   }
@@ -387,8 +428,11 @@ export class GitHubStatusClient {
     ghPath: string
     targets: readonly GitHubIssueQueryTarget[]
     force?: boolean
+    isolateRefresh?: boolean
   }): Promise<GitHubSyncResult> {
+    if (options.isolateRefresh) this.repoCache.clear()
     if (!options.enabled) {
+      this.repoCache.clear()
       return {
         status: 'disabled',
         repos: new Map(),
@@ -410,164 +454,100 @@ export class GitHubStatusClient {
       }
     }
 
-    // Group active issue numbers by (host, owner, repo) so each repo executes 1 batched GraphQL query
-    const grouped = new Map<
-      string,
-      { host: string; owner: string; repo: string; repoFullName: string; numbers: Set<number> }
-    >()
+    // IDs are metadata, including from paired hosts. Never pass file or
+    // placeholder syntax through gh's typed (-F) field expansion.
+    const grouped = new Map<string, { target: GitHubIssueQueryTarget; numbers: Set<number>; candidates: Set<number> }>()
     for (const t of options.targets) {
       const key = this.repoKey(t.host, t.repoFullName)
-      const bucket = grouped.get(key) ?? {
-        host: t.host,
-        owner: t.owner,
-        repo: t.repo,
-        repoFullName: t.repoFullName,
-        numbers: new Set<number>()
-      }
-      bucket.numbers.add(t.number)
-      grouped.set(key, bucket)
+      const group = grouped.get(key) ?? { target: t, numbers: new Set<number>(), candidates: new Set<number>() }
+      group.numbers.add(t.number)
+      for (const n of t.candidates ?? []) group.candidates.add(n)
+      grouped.set(key, group)
     }
 
+    for (const key of this.repoCache.keys()) if (!grouped.has(key)) this.repoCache.delete(key)
     let queriesExecuted = 0
-    let anyStale = false
     let anyOk = false
     let lastErrorKind: GitHubErrorKind | null = null
     let latestSyncAt: number | null = null
-
-    for (const [key, group] of grouped.entries()) {
+    for (const [key, { target, numbers, candidates }] of grouped) {
+      const { host, owner, repo, repoFullName } = target
       const cached = this.repoCache.get(key)
-      const neededNumbers = Array.from(group.numbers)
-        .sort((a, b) => a - b)
-        .slice(0, MAX_ISSUES_PER_BATCH)
-
-      const allCachedPresent =
-        cached !== undefined &&
-        !cached.stale &&
-        neededNumbers.every((n) => cached.issues.has(n))
-
-      // Honor TTL cache when not forced
-      if (!options.force && cached && allCachedPresent && nowMs - cached.syncedAt < this.cacheTtlMs) {
+      if (!candidates.size && !options.force && cached && !cached.stale && nowMs >= cached.syncedAt &&
+          nowMs - cached.syncedAt < this.cacheTtlMs && cached.issues.size === numbers.size &&
+          [...numbers].every(n => cached.issues.has(n))) {
         resultRepos.set(key, cached)
-        anyOk = true
         latestSyncAt = Math.max(latestSyncAt ?? 0, cached.syncedAt)
+        anyOk = true
         continue
       }
 
-      // Honor rate-limit backoff window — preserve cached data as stale without calling gh
-      if (nowMs < this.rateLimitedUntil) {
-        anyStale = true
-        lastErrorKind = 'rate-limited'
-        const fallback: RawGitHubRepoSnapshot = cached
-          ? { ...cached, stale: true, errorKind: 'rate-limited' }
-          : {
-              host: group.host,
-              repoFullName: group.repoFullName,
-              syncedAt: 0,
-              issues: new Map(),
-              pullRequests: [],
-              stale: true,
-              errorKind: 'rate-limited'
+      const issues = new Map<number, RawGitHubIssueRecord>()
+      const prs = new Map<number, RawGitHubPr>()
+      const issueErrors = new Map<number, GitHubErrorKind>()
+      const candidateErrors = new Map<number, GitHubErrorKind>()
+      const sorted = [...numbers].sort((a, b) => a - b)
+      const syncedAt = this.now()
+      // Resolve issue links first. Never fetch a PR twice within this host/repository.
+      for (const phase of ['issues', 'candidates'] as const) {
+        const candidatePhase = phase === 'candidates'
+        const pending = candidatePhase ? [...candidates].filter(n => !prs.has(n)).sort((a,b) => a-b) : sorted
+        if (candidatePhase && !issues.size) continue
+        for (let offset = 0; offset < pending.length; offset += MAX_ISSUES_PER_BATCH) {
+          const batch = pending.slice(offset, offset + MAX_ISSUES_PER_BATCH)
+          const issueBatch = candidatePhase ? [] : batch
+          const candidateBatch = candidatePhase ? batch : []
+          let error: GitHubErrorKind | null = null
+          if (!/^[a-z0-9][a-z0-9.-]*$/i.test(host) || !/^[a-z0-9-]+$/i.test(owner) ||
+              !/^[a-z0-9_.-]+$/i.test(repo) || repoFullName.toLowerCase() !== (owner + '/' + repo).toLowerCase() ||
+              batch.some(n => !Number.isSafeInteger(n) || n < 1)) {
+            error = 'query-failed'
+          } else if (this.now() < this.rateLimitedUntil) {
+            error = 'rate-limited'
+          } else {
+            queriesExecuted++
+            const response = await this.executor({
+              ghPath: options.ghPath, timeoutMs: this.timeoutMs,
+              args: ['api', 'graphql', '--hostname', host.toLowerCase(),
+                '-f', `query=${buildBatchedRepoGraphQLQuery(issueBatch, candidateBatch)}`, '-f', `owner=${owner}`, '-f', `repo=${repo}`]
+            })
+            const parsed = parseBatchedRepoGraphQLResponse(response.stdout, host, repoFullName, issueBatch, syncedAt, candidateBatch)
+            if (!response.ok && !(parsed.ok && (parsed.snapshot.issueErrors?.size || parsed.snapshot.candidateErrors?.size))) {
+              error = classifyGitHubError(response.stderr, response.errorCode, response.killed)
+            } else if (!parsed.ok) {
+              error = parsed.errorKind
+            } else {
+              for (const [n, issue] of parsed.snapshot.issues) issues.set(n, issue)
+              for (const [n, kind] of parsed.snapshot.issueErrors ?? []) issueErrors.set(n, kind)
+              for (const [n, kind] of parsed.snapshot.candidateErrors ?? []) candidateErrors.set(n, kind)
+              for (const pr of parsed.snapshot.pullRequests) prs.set(pr.number, pr)
             }
-        resultRepos.set(key, fallback)
-        if (cached?.syncedAt) latestSyncAt = Math.max(latestSyncAt ?? 0, cached.syncedAt)
-        continue
-      }
-
-      const query = buildBatchedRepoGraphQLQuery(neededNumbers)
-      const args = [
-        'api',
-        'graphql',
-        '--hostname',
-        group.host,
-        '-f',
-        `query=${query}`,
-        '-F',
-        `owner=${group.owner}`,
-        '-F',
-        `repo=${group.repo}`
-      ]
-
-      queriesExecuted += 1
-      const execRes = await this.executor({
-        ghPath: options.ghPath,
-        args,
-        timeoutMs: this.timeoutMs
-      })
-
-      if (!execRes.ok) {
-        const errKind = classifyGitHubError(execRes.stderr, execRes.errorCode, execRes.killed)
-        lastErrorKind = errKind
-        anyStale = true
-        if (errKind === 'rate-limited') {
-          this.rateLimitedUntil = nowMs + this.rateLimitBackoffMs
+          }
+          if (error === 'rate-limited' && this.now() >= this.rateLimitedUntil) {
+            this.rateLimitedUntil = this.now() + this.rateLimitBackoffMs
+          }
+          for (const n of batch) {
+            if (candidatePhase ? prs.has(n) : issues.has(n)) continue
+            const failures = candidatePhase ? candidateErrors : issueErrors
+            lastErrorKind = error ?? failures.get(n) ?? 'not-found'
+            failures.set(n, lastErrorKind)
+          }
         }
-        const fallback: RawGitHubRepoSnapshot = cached
-          ? { ...cached, stale: true, errorKind: errKind }
-          : {
-              host: group.host,
-              repoFullName: group.repoFullName,
-              syncedAt: 0,
-              issues: new Map(),
-              pullRequests: [],
-              stale: true,
-              errorKind: errKind
-            }
-        resultRepos.set(key, fallback)
-        if (cached?.syncedAt) latestSyncAt = Math.max(latestSyncAt ?? 0, cached.syncedAt)
-        continue
       }
 
-      const parsed = parseBatchedRepoGraphQLResponse(
-        execRes.stdout,
-        group.host,
-        group.repoFullName,
-        neededNumbers,
-        nowMs
-      )
-
-      if (!parsed.ok) {
-        lastErrorKind = parsed.errorKind
-        anyStale = true
-        if (parsed.errorKind === 'rate-limited') {
-          this.rateLimitedUntil = nowMs + this.rateLimitBackoffMs
-        }
-        const fallback: RawGitHubRepoSnapshot = cached
-          ? { ...cached, stale: true, errorKind: parsed.errorKind }
-          : {
-              host: group.host,
-              repoFullName: group.repoFullName,
-              syncedAt: 0,
-              issues: new Map(),
-              pullRequests: [],
-              stale: true,
-              errorKind: parsed.errorKind
-            }
-        resultRepos.set(key, fallback)
-        if (cached?.syncedAt) latestSyncAt = Math.max(latestSyncAt ?? 0, cached.syncedAt)
-        continue
-      }
-
-      this.repoCache.set(key, parsed.snapshot)
-      resultRepos.set(key, parsed.snapshot)
-      anyOk = true
-      latestSyncAt = Math.max(latestSyncAt ?? 0, nowMs)
+      // Never mix timestamps or use cached PRs to fill gaps in a fresh page.
+      const result: RawGitHubRepoSnapshot = !issues.size && cached && sorted.some(n => cached.issues.has(n))
+        ? { ...cached, stale: true, errorKind: lastErrorKind, issueErrors }
+        : { host, repoFullName, syncedAt: issues.size ? syncedAt : 0, issues, issueErrors, candidateErrors, issueScoped: true,
+            pullRequests: [...prs.values()], stale: false, errorKind: issues.size ? null : lastErrorKind }
+      if (issues.size) anyOk = true
+      if (result.syncedAt) latestSyncAt = Math.max(latestSyncAt ?? 0, result.syncedAt)
+      resultRepos.set(key, result)
+      if (!options.isolateRefresh && !candidates.size && result.syncedAt) this.repoCache.set(key, result)
     }
 
-    const status: SourceStatus =
-      anyOk && !anyStale
-        ? 'ok'
-        : anyOk && anyStale
-          ? 'partial'
-          : latestSyncAt !== null
-            ? 'stale'
-            : 'unavailable'
-
-    return {
-      status,
-      repos: resultRepos,
-      errorKind: lastErrorKind,
-      lastSyncAt: latestSyncAt,
-      queriesExecuted
-    }
+    const status: SourceStatus = anyOk ? lastErrorKind ? 'partial' : 'ok'
+      : latestSyncAt !== null ? 'stale' : 'unavailable'
+    return { status, repos: resultRepos, errorKind: lastErrorKind, lastSyncAt: latestSyncAt, queriesExecuted }
   }
 }
