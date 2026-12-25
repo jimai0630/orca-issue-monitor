@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "issue-monitor",
   "name": "Issue Monitor",
-  "version": "0.1.0",
-  "description": "Track GitHub issues across Orca worktrees and live AI agents, spot agents waiting for input, and jump back safely.",
+  "version": "0.4.0",
+  "description": "Track GitHub issues across Orca worktrees and live AI agents, spot agents waiting for input, monitor optional workflow stages and PR readiness, and jump back safely.",
   "license": "MIT",
   "repository": "https://github.com/jimai0630/orca-issue-monitor",
   "homepage": "https://github.com/jimai0630/orca-issue-monitor",
@@ -91,6 +91,21 @@
         "type": "string",
         "default": "",
         "placeholder": "/path/to/workflow-feed.jsonl"
+      },
+      {
+        "key": "enableGitHubSync",
+        "title": "Reconcile GitHub Issue, PR & CI Status (Opt-In, Read-Only)",
+        "description": "Optionally query GitHub read-only via your local `gh` CLI to reconcile issue state, PR state, and CI checks with local progress. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "ghPath",
+        "title": "GitHub CLI Executable Path",
+        "description": "Optional path to the local `gh` executable when it is not on PATH.",
+        "type": "string",
+        "default": "",
+        "placeholder": "gh"
       }
     ]
   },

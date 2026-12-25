@@ -3,6 +3,8 @@ import type { CliWorktreeRecord } from '../domain/identity'
 import type { SourceStatus } from '../protocol'
 
 export interface CliDiscoveryResult {
+  runtimeId?: string
+  hosts?: { id: string; name: string | null }[]
   status: SourceStatus
   worktrees: CliWorktreeRecord[] | null
   truncated: boolean
@@ -18,12 +20,15 @@ export type CliDiscoverer = (options: {
 }) => Promise<CliDiscoveryResult>
 
 interface RawCliEnvelope {
+  _meta?: { runtimeId?: string }
   ok?: boolean
   result?: {
     worktrees?: CliWorktreeRecord[]
     truncated?: boolean
     hostScope?: {
       omittedHostIds?: string[]
+      hostIds?: string[]
+      omittedHostSelectors?: { hostId?: string; selector?: string }[]
     }
   }
   error?: {
@@ -66,7 +71,18 @@ export function parseCliWorktreeListOutput(
     ? parsed.result.hostScope.omittedHostIds.filter((h): h is string => typeof h === 'string')
     : []
 
+  const scope = parsed.result.hostScope
+  const selectors = Array.isArray(scope?.omittedHostSelectors) ? scope.omittedHostSelectors : []
+  const ids = Array.isArray(scope?.hostIds) ? scope.hostIds.filter(h => typeof h === 'string' && h) : []
+  const hosts = [...new Set([...ids, ...omittedHosts])].map(id => {
+    const raw = selectors.find(s => s?.hostId === id)?.selector
+    // The selector is display data only. Never retain a URL, arguments or a pairing token.
+    const name = typeof raw === 'string' && /^--environment ([\p{L}\p{N}_.-]{1,64})$/u.exec(raw)
+    return { id, name: name ? name[1] : null }
+  })
   return {
+    hosts,
+    runtimeId: parsed._meta?.runtimeId,
     status: truncated || omittedHosts.length > 0 ? 'partial' : 'ok',
     worktrees: parsed.result.worktrees,
     truncated,

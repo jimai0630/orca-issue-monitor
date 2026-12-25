@@ -1,3 +1,4 @@
+import { multiHostSnapshot, labWorkspace } from '../fixtures/panel-fixtures'
 import { assert, describe, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { resolveAndNavigate } from './navigation'
@@ -38,7 +39,8 @@ function makeSnapshot() {
       language: 'en',
       enableCliDiscovery: true,
       showUnassignedByDefault: false,
-      enableWorkflowFeed: false
+      enableWorkflowFeed: false,
+      enableGitHubSync: false
     }
   })
 }
@@ -241,4 +243,66 @@ describe('Safe workspace and agent navigation (Issue #5)', () => {
     }
     await deniedRuntime.worker.deactivate()
   })
+})
+
+test('never guesses a terminal when identity or enumeration is ambiguous', async () => {
+  const workspaceId = 'repo-beta::/synthetic/wt/beta-42'
+  const agent = SYNTHETIC_AGENTS_BY_WORKSPACE[workspaceId][0]
+  for (const problem of ['duplicate', 'shared', 'truncated', 'anonymous', 'missing-list']) {
+    const { orca, host, worker } = await createRuntime({
+      'workspace.list': { workspaces: SYNTHETIC_HOST_WORKSPACES, truncated: false },
+      'terminal.list': () => {
+        if (problem === 'missing-list') throw Error('offline')
+        return { terminals: [{ id: agent.terminalId }, { id: 'other' }], truncated: problem === 'truncated' }
+      },
+      'agents.list': { agents: [agent,
+        ...(problem === 'duplicate' ? [{ ...agent, terminalId: 'other' }] : []),
+        ...(problem === 'shared' ? [{ ...agent, sessionId: 'other' }] : [])] },
+      'terminal.focus': { focused: true }
+    })
+    try {
+      const result = await resolveAndNavigate(orca, makeSnapshot(), {
+        workspaceId, sessionId: problem === 'anonymous' ? null : agent.sessionId, terminalId: agent.terminalId
+      })
+      assert.equal(result.status, 'stale', problem)
+      assert.equal(host.callsOf('terminal.focus').length, 0)
+    } finally { await worker.deactivate() }
+  }
+})
+
+test('one visible session with another workspace unavailable requires a choice', async () => {
+  const { orca, host, worker } = await createRuntime({
+    'workspace.list': { workspaces: SYNTHETIC_HOST_WORKSPACES, truncated: false },
+    'terminal.list': { terminals: [{ id: 'term-alpha-42-ui' }], truncated: false },
+    'agents.list': ({ workspaceId }: { workspaceId: string }) => {
+      if (workspaceId.endsWith('-api')) throw Error('offline')
+      return { agents: SYNTHETIC_AGENTS_BY_WORKSPACE[workspaceId] }
+    },
+    'terminal.focus': { focused: true }
+  })
+  try {
+    const result = await resolveAndNavigate(orca, makeSnapshot(), { issueKey: 'github:github.com:acme/alpha#42' })
+    assert.equal(result.status, 'choose')
+    assert.equal(host.callsOf('terminal.focus').length, 0)
+  } finally { await worker.deactivate() }
+})
+
+test('blocks direct remote navigation and ignores remote targets on mixed cards', async () => {
+  const snap = multiHostSnapshot()
+  const issue = snap.issues.find(i => i.repo === 'beta')!
+  const local = issue.worktrees.find(w => w.hostId === 'local')!
+  const { host, orca, worker } = await createRuntime({
+    'workspace.list': { workspaces: [...SYNTHETIC_HOST_WORKSPACES, labWorkspace], truncated: false },
+    'agents.list': { agents: SYNTHETIC_AGENTS_BY_WORKSPACE[local.workspaceId] },
+    'terminal.list': { terminals: [{ id: 'term-beta-42' }], truncated: false },
+    'workspace.open': { opened: true }, 'terminal.focus': { focused: true }
+  })
+  try {
+    const denied = await resolveAndNavigate(orca, snap, { workspaceId: labWorkspace.id })
+    assert.equal(denied.status, 'stale')
+    assert.equal(host.callsOf('workspace.list').length, 0)
+    await resolveAndNavigate(orca, snap, { issueKey: issue.canonicalKey })
+    assert.deepEqual(host.callsOf('agents.list'), [{ workspaceId: local.workspaceId }])
+    assert.equal(host.callsOf('terminal.focus').length, 0)
+  } finally { await worker.deactivate() }
 })
