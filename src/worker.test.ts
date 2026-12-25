@@ -184,6 +184,8 @@ describe('Issue Monitor worker integration', () => {
     assert.equal(snap.uniqueIssueCount, 0)
     assert.equal(snap.unassignedWorkspaces.length, 1)
     assert.equal(snap.unassignedWorkspaces[0].agents.length, 2)
+    assert.equal(await worker.request('issues.githubSync', { enabled: true, scope: 'all-monitored-issues' }), true)
+    assert.equal(await worker.request('issues.githubSync', { enabled: false, scope: 'all-monitored-issues' }), true)
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
   })
@@ -272,4 +274,17 @@ describe('Issue Monitor worker integration', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+})
+
+test('reads omitted host display names without accepting arbitrary CLI arguments', () => {
+  const data = parseCliWorktreeListOutput(JSON.stringify({ ok: true, result: { worktrees: [],
+    hostScope: { hostIds: ['local'], omittedHostIds: ['runtime:one', 'runtime:two'],
+      omittedHostSelectors: [
+        { hostId: 'runtime:one', selector: '--environment example' },
+        { hostId: 'runtime:two', selector: '--environment example --other-argument' }
+      ] }
+  }}), SYNTHETIC_BASE_TIME)
+  assert.equal(data.status, 'partial')
+  assert.deepEqual(data.hosts, [{ id: 'local', name: null }, { id: 'runtime:one', name: 'example' },
+    { id: 'runtime:two', name: null }])
 })

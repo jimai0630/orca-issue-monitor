@@ -1,87 +1,22 @@
 // Named scenarios for `orca plugin check`.
 // Every scenario uses 100% synthetic data and never touches real user repositories or CLI state.
 import { defineCheck } from 'orca/testing'
-import { ActivityTracker } from './domain/activity'
-import { reconcileSnapshot } from './domain/grouping'
+import { artworkKeys } from './domain/agent-artwork'
 import {
-  SYNTHETIC_AGENTS_BY_WORKSPACE,
-  SYNTHETIC_BASE_TIME,
-  SYNTHETIC_CLI_WORKTREES,
-  SYNTHETIC_DETACHED_EVENT,
-  SYNTHETIC_HOST_WORKSPACES,
-  SYNTHETIC_PROJECTS
-} from './fixtures/discovery-fixtures'
-import {
-  WORKFLOW_FIXTURE_ANALYSIS,
-  WORKFLOW_FIXTURE_DEVELOPMENT,
-  WORKFLOW_FIXTURE_PLAN_DECISION,
-  WORKFLOW_FIXTURE_REVIEW,
-  WORKFLOW_FIXTURE_REVIEW_DECISION,
-  WORKFLOW_FIXTURE_REWORK,
-  WORKFLOW_FIXTURE_SUPERSEDED_RUN
-} from './fixtures/workflow-fixtures'
-import { parseWorkflowEvent, type WorkflowEventV1 } from './domain/workflow-events'
-import type { MonitorSnapshot } from './protocol'
+  agentMenuSnapshot,
+  buildSnapshot,
+  completedSnapshot,
+  mergeSnapshot,
+  multiHostSnapshot,
+  runningPartialSnapshot,
+  turnResultsSnapshot,
+  workflowDeliverySnapshot
+} from './fixtures/panel-fixtures'
 
-function parseSyntheticWorkflowEvents(): WorkflowEventV1[] {
-  const raw = [
-    WORKFLOW_FIXTURE_SUPERSEDED_RUN,
-    WORKFLOW_FIXTURE_ANALYSIS,
-    WORKFLOW_FIXTURE_PLAN_DECISION,
-    WORKFLOW_FIXTURE_DEVELOPMENT,
-    WORKFLOW_FIXTURE_REVIEW_DECISION,
-    WORKFLOW_FIXTURE_REVIEW,
-    WORKFLOW_FIXTURE_REWORK
-  ]
-  const out: WorkflowEventV1[] = []
-  for (const item of raw) {
-    const res = parseWorkflowEvent(item)
-    if (res.ok) out.push(res.event)
-  }
-  return out
-}
+const activeMultiIssue = buildSnapshot()
+const agentsWithIcons = () => ({ ...agentMenuSnapshot(), agentArtwork: artworkKeys })
 
-function buildSyntheticSnapshot(overrides?: Partial<MonitorSnapshot>): MonitorSnapshot {
-  const tracker = new ActivityTracker()
-  for (const [workspaceId, agents] of Object.entries(SYNTHETIC_AGENTS_BY_WORKSPACE)) {
-    tracker.reconcileWorkspaceAgents(workspaceId, agents, SYNTHETIC_BASE_TIME, true)
-  }
-  tracker.applyEvent(SYNTHETIC_DETACHED_EVENT)
-
-  const agentsByWorkspace = new Map(
-    Object.keys(SYNTHETIC_AGENTS_BY_WORKSPACE).map((id) => [id, tracker.getForWorkspace(id)])
-  )
-
-  const base = reconcileSnapshot({
-    now: SYNTHETIC_BASE_TIME,
-    hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
-    hostProjects: SYNTHETIC_PROJECTS,
-    hostTruncated: false,
-    hostStatus: 'ok',
-    cliWorktrees: SYNTHETIC_CLI_WORKTREES,
-    cliTruncated: false,
-    cliStatus: 'ok',
-    omittedHosts: [],
-    degradedReason: null,
-    lastHostSyncAt: SYNTHETIC_BASE_TIME,
-    lastCliSyncAt: SYNTHETIC_BASE_TIME,
-    agentsByWorkspace,
-    detachedAgents: tracker.getDetached(),
-    previousSnapshot: null,
-    settings: {
-      language: 'en',
-      enableCliDiscovery: true,
-      showUnassignedByDefault: false,
-      enableWorkflowFeed: false
-    }
-  })
-
-  return { ...base, ...overrides }
-}
-
-const activeMultiIssue = buildSyntheticSnapshot()
-
-const longTitleSnapshot = buildSyntheticSnapshot({
+const longTitleSnapshot = buildSnapshot({
   issues: activeMultiIssue.issues.map((issue, idx) =>
     idx === 0
       ? {
@@ -93,7 +28,7 @@ const longTitleSnapshot = buildSyntheticSnapshot({
   )
 })
 
-const degradedSnapshot = buildSyntheticSnapshot({
+const degradedSnapshot = buildSnapshot({
   sourceHealth: {
     ...activeMultiIssue.sourceHealth,
     cli: 'unavailable',
@@ -102,6 +37,12 @@ const degradedSnapshot = buildSyntheticSnapshot({
 })
 
 export default defineCheck({
+  multiHost: {
+    theme: 'dark', requests: { 'issues.snapshot': () => multiHostSnapshot() }
+  },
+  readyToMerge: {
+    theme: 'light', requests: { 'issues.snapshot': mergeSnapshot }
+  },
   // Exercises the real worker end-to-end with CLI discovery disabled (Host API fallback mode)
   workerFallbackEmpty: {
     settings: { enableCliDiscovery: false },
@@ -126,7 +67,49 @@ export default defineCheck({
       'issues.snapshot': () => longTitleSnapshot
     }
   },
-  // Degraded CLI unavailable banner
+  runningPartial: {
+    theme: 'light',
+    settings: { enableCliDiscovery: false },
+    requests: {
+      'issues.snapshot': runningPartialSnapshot
+    }
+  },
+  completedOnly: {
+    theme: 'light',
+    settings: { enableCliDiscovery: false },
+    requests: {
+      'issues.snapshot': () => {
+        const snap = completedSnapshot()
+        return {
+          ...snap,
+          issues: snap.issues.filter((issue) => issue.completed),
+          uniqueIssueCount: 1,
+          attentionIssueCount: 0,
+          workingIssueCount: 0
+        }
+      }
+    }
+  },
+  turnResults: {
+    theme: 'light',
+    settings: { enableCliDiscovery: false },
+    requests: { 'issues.snapshot': () => ({ ...turnResultsSnapshot(), agentArtwork: artworkKeys }) }
+  },
+  agentTypes: {
+    theme: 'dark',
+    settings: { enableCliDiscovery: false },
+    requests: {
+      'issues.snapshot': agentsWithIcons
+    }
+  },
+  agentMenuLight: {
+    theme: 'light',
+    settings: { enableCliDiscovery: false },
+    requests: {
+      'issues.snapshot': agentsWithIcons
+    }
+  },
+  // Degraded CLI unavailable disclosure
   degradedCli: {
     theme: 'dark',
     settings: { enableCliDiscovery: false },
@@ -150,44 +133,7 @@ export default defineCheck({
     theme: 'dark',
     settings: { enableCliDiscovery: false, enableWorkflowFeed: true },
     requests: {
-      'issues.snapshot': () => {
-        const tracker = new ActivityTracker()
-        for (const [workspaceId, agents] of Object.entries(SYNTHETIC_AGENTS_BY_WORKSPACE)) {
-          tracker.reconcileWorkspaceAgents(workspaceId, agents, SYNTHETIC_BASE_TIME, true)
-        }
-        return reconcileSnapshot({
-          now: SYNTHETIC_BASE_TIME,
-          hostWorkspaces: SYNTHETIC_HOST_WORKSPACES,
-          hostProjects: SYNTHETIC_PROJECTS,
-          hostTruncated: false,
-          hostStatus: 'ok',
-          cliWorktrees: SYNTHETIC_CLI_WORKTREES,
-          cliTruncated: false,
-          cliStatus: 'ok',
-          omittedHosts: [],
-          degradedReason: null,
-          lastHostSyncAt: SYNTHETIC_BASE_TIME,
-          lastCliSyncAt: SYNTHETIC_BASE_TIME,
-          workflowFeedStatus: 'ok',
-          lastWorkflowSyncAt: SYNTHETIC_BASE_TIME,
-          workflowEvents: parseSyntheticWorkflowEvents(),
-          workflowFeedStale: false,
-          agentsByWorkspace: new Map(
-            Object.keys(SYNTHETIC_AGENTS_BY_WORKSPACE).map((id) => [
-              id,
-              tracker.getForWorkspace(id)
-            ])
-          ),
-          detachedAgents: [],
-          previousSnapshot: null,
-          settings: {
-            language: 'en',
-            enableCliDiscovery: true,
-            showUnassignedByDefault: false,
-            enableWorkflowFeed: true
-          }
-        })
-      }
+      'issues.snapshot': workflowDeliverySnapshot
     }
   }
 })
