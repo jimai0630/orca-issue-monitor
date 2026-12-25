@@ -1,3 +1,4 @@
+import { multiHostSnapshot, labWorkspace } from '../fixtures/panel-fixtures'
 import { assert, describe, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { resolveAndNavigate } from './navigation'
@@ -282,6 +283,26 @@ test('one visible session with another workspace unavailable requires a choice',
   try {
     const result = await resolveAndNavigate(orca, makeSnapshot(), { issueKey: 'github:github.com:acme/alpha#42' })
     assert.equal(result.status, 'choose')
+    assert.equal(host.callsOf('terminal.focus').length, 0)
+  } finally { await worker.deactivate() }
+})
+
+test('blocks direct remote navigation and ignores remote targets on mixed cards', async () => {
+  const snap = multiHostSnapshot()
+  const issue = snap.issues.find(i => i.repo === 'beta')!
+  const local = issue.worktrees.find(w => w.hostId === 'local')!
+  const { host, orca, worker } = await createRuntime({
+    'workspace.list': { workspaces: [...SYNTHETIC_HOST_WORKSPACES, labWorkspace], truncated: false },
+    'agents.list': { agents: SYNTHETIC_AGENTS_BY_WORKSPACE[local.workspaceId] },
+    'terminal.list': { terminals: [{ id: 'term-beta-42' }], truncated: false },
+    'workspace.open': { opened: true }, 'terminal.focus': { focused: true }
+  })
+  try {
+    const denied = await resolveAndNavigate(orca, snap, { workspaceId: labWorkspace.id })
+    assert.equal(denied.status, 'stale')
+    assert.equal(host.callsOf('workspace.list').length, 0)
+    await resolveAndNavigate(orca, snap, { issueKey: issue.canonicalKey })
+    assert.deepEqual(host.callsOf('agents.list'), [{ workspaceId: local.workspaceId }])
     assert.equal(host.callsOf('terminal.focus').length, 0)
   } finally { await worker.deactivate() }
 })

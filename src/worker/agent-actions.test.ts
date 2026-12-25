@@ -1,9 +1,10 @@
+import { multiHostSnapshot } from '../fixtures/panel-fixtures'
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { runAgentAction } from './agent-actions'
 import { agentTarget } from '../domain/agent-display'
 import type { HostAgentListItem } from '../domain/activity'
-import type { AgentActionRequest, IssueGroup } from '../protocol'
+import type { AgentActionReply, AgentActionRequest, IssueGroup } from '../protocol'
 import {
   SYNTHETIC_AGENTS_BY_WORKSPACE, SYNTHETIC_BASE_TIME, SYNTHETIC_CLI_WORKTREES,
   SYNTHETIC_HOST_WORKSPACES, SYNTHETIC_PROJECTS
@@ -19,6 +20,11 @@ function request(issue: IssueGroup, action: AgentActionRequest['action']): Agent
     issueKey: issue.canonicalKey, action, confirmed: true,
     targets: issue.agents.filter((a) => !a.sessionKey.startsWith('ws-status:')).map(agentTarget)
   }
+}
+
+function receipt(result: AgentActionReply) {
+  assert.ok(typeof result === 'object' && result.status === 'removed' && result.undoId)
+  return { undoId: result.undoId }
 }
 
 async function setup(rows: HostAgentListItem[] = [beta]) {
@@ -166,7 +172,7 @@ describe('Agent actions against a synthetic host', () => {
     const { worker, issue, state, start, host, noDestructiveCalls } = await setup()
     try {
       const req = request(await issue(), 'remove')
-      assert.equal(await worker.request('issues.agentAction', req), 'removed')
+      receipt(await worker.request('issues.agentAction', req))
       assert.equal((await issue(true)).agents.length, 0)
       assert.equal(await worker.request('issues.agentAction', req), 'changed')
       assert.deepEqual(host.callsOf('terminal.focus'), [])
@@ -184,6 +190,82 @@ describe('Agent actions against a synthetic host', () => {
     } finally {
       await restarted.deactivate()
     }
+  })
+
+  test('rejects single removal when the live turn has changed or restarted during verification', async () => {
+    const { worker, state, issue, host, noDestructiveCalls } = await setup()
+    try {
+      const req = request(await issue(), 'remove')
+      for (const rows of [
+        [{ ...beta, state: 'working' as const }], [{ ...beta, state: 'waiting' as const }],
+        [{ ...beta, state: 'blocked' as const }], [{ ...beta, sessionId: 'replacement' }],
+        [{ ...beta, terminalId: 'different' }], [{ ...beta, stateStartedAt: beta.stateStartedAt + 1 }],
+        [beta, { ...extra, terminalId: beta.terminalId }], []
+      ]) {
+        state.rows = rows
+        assert.equal(await worker.request('issues.agentAction', req), 'changed')
+        assert.equal((await issue()).agents.length, 1)
+      }
+      assert.deepEqual(host.callsOf('terminal.focus'), [])
+      noDestructiveCalls()
+    } finally { await worker.deactivate() }
+  })
+
+  test('undo restores only the last selected record and the restored turn survives refresh and restart', async () => {
+    const { worker, issue, start, state, host, noDestructiveCalls } = await setup([beta, extra])
+    try {
+      const both = request(await issue(), 'remove')
+      assert.equal(await worker.request('issues.agentAction', both), 'changed')
+      const remove = async (id: string) => {
+        const item = await issue()
+        return receipt(await worker.request('issues.agentAction', request({
+          ...item, agents: item.agents.filter(a => a.sessionId === id)
+        }, 'remove')))
+      }
+      const first = await remove(beta.sessionId!)
+      const last = await remove(extra.sessionId!)
+      assert.equal((await issue(true)).agents.length, 0)
+      assert.equal(await worker.request('issues.undoRemoval', first), 'expired')
+      assert.equal(await worker.request('issues.undoRemoval', { undoId: 'invalid' }), 'expired')
+      state.partial = true
+      await issue(true)
+      assert.equal(await worker.request('issues.undoRemoval', last), 'incomplete')
+      state.partial = false
+      await issue(true)
+      state.unavailable = true
+      assert.equal(await worker.request('issues.undoRemoval', last), 'unavailable')
+      assert.equal((await issue()).agents.length, 0)
+      state.unavailable = false
+      assert.equal(await worker.request('issues.undoRemoval', last), 'restored')
+      assert.equal(await worker.request('issues.undoRemoval', last), 'expired')
+      assert.deepEqual((await issue(true)).agents.map(a => a.sessionId), [extra.sessionId])
+      assert.deepEqual(host.callsOf('terminal.focus'), [])
+      noDestructiveCalls()
+    } finally { await worker.deactivate() }
+    const restarted = await start()
+    try {
+      const snap = await restarted.request('issues.snapshot', { force: true })
+      assert.deepEqual(snap.issues.find(i => i.repoFullName === 'acme/beta')?.agents.map(a => a.sessionId),
+        [extra.sessionId])
+    } finally { await restarted.deactivate() }
+  })
+
+  test('undo never overwrites a newer session, a new turn or a reused terminal', async () => {
+    const { worker, issue, state, host, noDestructiveCalls } = await setup()
+    try {
+      const token = receipt(await worker.request('issues.agentAction', request(await issue(), 'remove')))
+      state.rows = [{ ...beta, sessionId: 'other', state: 'waiting' }]
+      assert.equal(await worker.request('issues.undoRemoval', token), 'changed')
+      state.rows = [{ ...beta, state: 'working', stateStartedAt: beta.stateStartedAt + 1 }]
+      assert.equal((await issue(true)).agents[0].activityState, 'working')
+      assert.equal(await worker.request('issues.undoRemoval', token), 'changed')
+      // Even a delayed old host list cannot replace the new tracked turn.
+      state.rows = [beta]
+      assert.equal(await worker.request('issues.undoRemoval', token), 'changed')
+      assert.equal((await issue()).agents[0].activityState, 'working')
+      assert.deepEqual(host.callsOf('terminal.focus'), [])
+      noDestructiveCalls()
+    } finally { await worker.deactivate() }
   })
 
   test('batch cleanup refuses partial or changed evidence atomically and never removes a replacement', async () => {
@@ -207,6 +289,8 @@ describe('Agent actions against a synthetic host', () => {
       assert.equal(await worker.request('issues.agentAction', req), 'changed')
       assert.equal(stale(await issue()).agents.length, 2)
       state.rows = [replacement]
+      assert.equal(await worker.request('issues.agentAction', { ...req, confirmed: false }), 'changed')
+      assert.equal(stale(await issue()).agents.length, 2)
       assert.equal(await worker.request('issues.agentAction', req), 'removed')
       assert.deepEqual((await issue()).agents.map((a) => a.sessionId), ['replacement'])
       assert.deepEqual(host.callsOf('terminal.focus'), [])
@@ -241,8 +325,14 @@ describe('Agent actions against a synthetic host', () => {
       const old = { ...snapshot, agents: snapshot.agents.filter((a) => a.paneReused) }
       assert.equal(old.agents.length, 1)
       assert.equal(await worker.request('issues.agentAction', request(old, 'locate-to-close')), 'changed')
-      assert.equal(await worker.request('issues.agentAction', request(old, 'remove')), 'removed')
+      const token = receipt(await worker.request('issues.agentAction', request(old, 'remove')))
       assert.deepEqual((await issue(true)).agents.map((a) => a.sessionId), ['replacement'])
+      assert.equal(await worker.request('issues.undoRemoval', token), 'restored')
+      const restored = await issue()
+      assert.equal(restored.agents.length, 2)
+      assert.deepEqual(restored.agents.find(a => a.paneReused), old.agents[0])
+      assert.equal(restored.agents.find(a => a.live)?.sessionId, 'replacement')
+      assert.equal((await issue(true)).agents.find(a => a.live)?.sessionId, 'replacement')
       assert.deepEqual(host.callsOf('terminal.focus'), [])
       noDestructiveCalls()
     } finally {
@@ -260,7 +350,29 @@ test('an omitted remote host does not prevent rechecking an explicitly matched l
       w.id === workspace ? { ...w, hostId: 'offline-remote' } : w), truncated: false })
     assert.equal(await worker.request('issues.agentAction', req), 'incomplete')
     host.respond('workspace.list', { workspaces: SYNTHETIC_HOST_WORKSPACES, truncated: false })
-    assert.equal(await worker.request('issues.agentAction', req), 'removed')
+    receipt(await worker.request('issues.agentAction', req))
     noDestructiveCalls()
   } finally { await worker.deactivate() }
+})
+
+test('rejects remote identities and mixed cleanup requests before any host or record action', async () => {
+  const snap = multiHostSnapshot()
+  const issue = snap.issues.find(i => i.repo === 'beta')!
+  const remote = issue.agents.find(a => a.remoteHostId && a.live && a.rawState === 'done')!
+  const old = issue.agents.filter(a => a.remoteHostId && !a.live)
+  const local = issue.agents.find(a => !a.remoteHostId)!
+  const stale = { ...local, stale: true, live: false, sessionKey: 'session:local-old', sessionId: 'local-old' }
+  issue.agents.push(stale)
+  let actions = 0
+  const api = { host: { has: () => { actions++; return false } }, api: { minor: 10 } } as unknown as OrcaWorkerApi
+  for (const [action, agents] of [
+    ['remove', [remote]], ['locate-to-close', [remote]], ['clean-stale', old],
+    ['clean-stale', [stale, ...old]], ['locate-to-close', [local]]
+  ] as const) {
+    const result = await runAgentAction(api, snap, {
+      issueKey: issue.canonicalKey, confirmed: true, action, targets: agents.map(agentTarget)
+    }, () => true, async () => { actions++ })
+    assert.ok(result === 'changed' || result === 'incomplete')
+  }
+  assert.equal(actions, 0)
 })

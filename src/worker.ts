@@ -1,8 +1,10 @@
+import { collectPaired, compareSession, readHostPin, type PairedSnapshot } from './worker/paired'
+import { REMOTE_FRESH_MS } from './domain/hosts'
 import type { Disposable, JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { lstat } from 'node:fs/promises'
 import { artworkDirectory, artworkKeys, type AgentArtwork } from './domain/agent-artwork'
-import { runAgentAction } from './worker/agent-actions'
+import { runAgentAction, verifyAgentTargets } from './worker/agent-actions'
 import { ActivityTracker, type HostAgentListItem } from './domain/activity'
 import {
   reconcileSnapshot,
@@ -10,6 +12,7 @@ import {
   type HostWorkspaceRecord
 } from './domain/grouping'
 import { resolveAndNavigate } from './domain/navigation'
+import { nextEvidenceExpiry } from './domain/issue-status'
 import { getMessages, resolveLocale } from './i18n'
 import type {
   AgentRecord,
@@ -19,9 +22,10 @@ import type {
   SourceStatus
 } from './protocol'
 import { defaultCliDiscoverer, type CliDiscoverer } from './worker/cli-discovery'
-import { GitHubStatusClient, type GitHubIssueQueryTarget } from './worker/github-client'
+import { GitHubStatusClient, type GitHubSyncResult } from './worker/github-client'
+import { syncGitHubHosts, type HostClient } from './worker/github-hosts'
+import { pairedGitHub } from './worker/guest-github'
 import { WorkflowFeedReader } from './worker/workflow-feed'
-import type { RawGitHubRepoSnapshot } from './domain/github-reconcile'
 import { redactDisplayText, type WorkflowEventV1 } from './domain/workflow-events'
 import type { GitHubErrorKind } from './protocol'
 
@@ -34,8 +38,10 @@ const CLI_TIMEOUT_MS = 6_000
 
 export interface WorkerOptions {
   cliDiscoverer?: CliDiscoverer
+  pairedReader?: (local: Awaited<ReturnType<CliDiscoverer>>) => Promise<PairedSnapshot | undefined>
   workflowFeedReader?: WorkflowFeedReader
   githubClient?: GitHubStatusClient
+  remoteGitHub?: HostClient
   now?: () => number
   localeHint?: string
 }
@@ -74,6 +80,10 @@ function markSnapshotStale(snapshot: MonitorSnapshot): MonitorSnapshot {
     loading: false,
     issues: snapshot.issues.map((issue) => ({
       ...issue,
+      github: null,
+      githubSources: [],
+      githubConflict: false,
+      completed: false,
       stale: true,
       worktrees: issue.worktrees.map((wt) => ({
         ...wt,
@@ -90,6 +100,7 @@ function markSnapshotStale(snapshot: MonitorSnapshot): MonitorSnapshot {
     detachedAgents: snapshot.detachedAgents.map((a) => ({ ...a, live: false, stale: true })),
     sourceHealth: {
       ...snapshot.sourceHealth,
+      hosts: snapshot.sourceHealth.hosts?.map(h => ({ ...h, state: 'unknown' })),
       host: 'stale',
       cli: snapshot.sourceHealth.cli === 'disabled' ? 'disabled' : 'stale',
       workflowFeed:
@@ -103,21 +114,31 @@ function markSnapshotStale(snapshot: MonitorSnapshot): MonitorSnapshot {
 export class IssueMonitorWorkerController {
   private readonly orca: OrcaWorkerApi
   private readonly cliDiscoverer: CliDiscoverer
+  private readonly pairedReader: WorkerOptions['pairedReader']
   private readonly workflowReader: WorkflowFeedReader
   private readonly githubClient: GitHubStatusClient
   private readonly now: () => number
   private localeHint: string
   private readonly tracker = new ActivityTracker()
+  private readonly detachedTracker = new ActivityTracker()
+  // Session, terminal and pane handles are local to an execution host.
+  private readonly remoteTrackers = new Map<string, ActivityTracker>()
+  private readonly workspaceHosts = new Map<string, string | null>()
+  private cliHosts: Awaited<ReturnType<CliDiscoverer>>['hosts'] = []
   private readonly disposables: Disposable[] = []
 
   private snapshot: MonitorSnapshot | null = null
   private readonly agentArtwork: AgentArtwork[] = []
   private actionPending = false
+  private removalSequence = 0
+  // Keep only the last single removal in memory, outside the persisted snapshots.
+  private lastRemoval: { undoId: string; issueKey: string; record: AgentRecord } | null = null
   private hostWorkspaces: HostWorkspaceRecord[] = []
   private hostProjects: HostProjectRecord[] = []
   private hostTruncated = false
   private hostStatus: SourceStatus = 'stale'
   private cliWorktrees: Awaited<ReturnType<CliDiscoverer>>['worktrees'] = null
+  private paired?: PairedSnapshot
   private cliTruncated = false
   private cliStatus: SourceStatus = 'stale'
   private omittedHosts: string[] = []
@@ -133,7 +154,8 @@ export class IssueMonitorWorkerController {
   private githubStatus: SourceStatus = 'disabled'
   private lastGitHubSyncAt: number | null = null
   private githubErrorKind: GitHubErrorKind | null = null
-  private githubRepos: Map<string, RawGitHubRepoSnapshot> = new Map()
+  private githubResults = new Map<string, GitHubSyncResult>()
+  private readonly remoteGitHub: HostClient
   private settings: MonitorSettingsSnapshot = {
     language: 'auto',
     enableCliDiscovery: true,
@@ -148,6 +170,7 @@ export class IssueMonitorWorkerController {
   private readonly metadataTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly agentQueries = new Map<string, symbol>()
   private eventTimer?: ReturnType<typeof setTimeout>
+  private evidenceTimer?: ReturnType<typeof setTimeout>
   private lastPosted: MonitorSnapshot | null = null
   private statusSignature = ''
   private writes = Promise.resolve()
@@ -158,9 +181,25 @@ export class IssueMonitorWorkerController {
     this.orca = orca
     this.cliDiscoverer = options?.cliDiscoverer ?? defaultCliDiscoverer
     this.now = options?.now ?? (() => Date.now())
+    this.pairedReader = options?.pairedReader ?? (options?.cliDiscoverer ? undefined : async local => {
+      const pin = await readHostPin(new URL('../.orca/paired-issue-host', import.meta.url))
+      return collectPaired(local, pin, this.cliPath, this.now)
+    })
     this.workflowReader = options?.workflowFeedReader ?? new WorkflowFeedReader({ now: this.now })
     this.githubClient = options?.githubClient ?? new GitHubStatusClient({ now: this.now })
+    this.remoteGitHub = options?.remoteGitHub ?? (async id => {
+      if (options?.cliDiscoverer || options?.pairedReader || !this.paired || this.paired.host.id !== id) return
+      return pairedGitHub(this.paired, this.now)
+    })
     this.localeHint = options?.localeHint ?? 'en'
+  }
+
+  private trackerFor(workspace: string) {
+    const id = this.workspaceHosts.get(workspace)
+    if (!id || this.omittedHosts.includes(id)) return undefined
+    if (id === 'local') return this.tracker
+    if (!this.remoteTrackers.has(id)) this.remoteTrackers.set(id, new ActivityTracker())
+    return this.remoteTrackers.get(id)
   }
 
   async start(): Promise<void> {
@@ -192,12 +231,19 @@ export class IssueMonitorWorkerController {
         }
         return this.snapshot
       }),
+      this.orca.panels.handle('issues.githubSync', async input => {
+        if (input?.scope !== 'all-monitored-issues' || typeof input.enabled !== 'boolean') return false
+        await this.orca.settings.set('enableGitHubSync', input.enabled)
+        return await this.orca.settings.get('enableGitHubSync') === input.enabled
+      }),
       this.orca.panels.handle('issues.refresh', async (input) => {
         if (typeof input?.locale === 'string' && input.locale.trim().length > 0) {
           this.localeHint = input.locale
         }
         return this.refresh(input?.reason ?? 'manual-refresh')
       }),
+      this.orca.panels.handle('issues.compareSession', async input =>
+        this.inFlightRefresh || this.disposed ? 'unverified' : compareSession(this.snapshot, input, this.now())),
       this.orca.panels.handle('issues.navigate', async (input) => {
         return resolveAndNavigate(
           { api: this.orca.api, host: this.orca.host },
@@ -210,13 +256,40 @@ export class IssueMonitorWorkerController {
         if (!snapshot || this.actionPending || this.inFlightRefresh) return 'changed'
         this.actionPending = true
         try {
-          return await runAgentAction(this.orca, snapshot, request,
+          let undoId: string | undefined
+          const result = await runAgentAction(this.orca, snapshot, request,
             () => !context.signal.aborted && !this.disposed && !this.inFlightRefresh &&
               this.snapshot === snapshot,
             async (records) => {
               this.tracker.forgetRecords(records)
+              if (request.action === 'remove') {
+                undoId = Date.now() + '-' + ++this.removalSequence
+                this.lastRemoval = { undoId, issueKey: request.issueKey, record: records[0] }
+              }
               await this.publishSnapshot(this.rebuildSnapshotFromState(), true)
             })
+          return result === 'removed' && undoId ? { status: 'removed' as const, undoId } : result
+        } finally {
+          this.actionPending = false
+        }
+      }),
+      this.orca.panels.handle('issues.undoRemoval', async (request, context) => {
+        const saved = this.lastRemoval
+        if (!saved || saved.undoId !== request?.undoId) return 'expired'
+        const snapshot = this.snapshot
+        if (!snapshot || this.actionPending || this.inFlightRefresh) return 'incomplete'
+        const issue = snapshot.issues.find(i => i.canonicalKey === saved.issueKey)
+        if (!issue || !issue.worktrees.some(w => w.workspaceId === saved.record.workspaceId)) return 'changed'
+        this.actionPending = true
+        try {
+          const failure = await verifyAgentTargets(this.orca, snapshot, issue, [saved.record], false)
+          if (failure) return failure
+          if (context.signal.aborted || this.disposed || this.inFlightRefresh ||
+              this.snapshot !== snapshot || this.lastRemoval !== saved) return 'incomplete'
+          if (!this.tracker.restoreRemovedRecord(saved.record)) return 'changed'
+          this.lastRemoval = null
+          await this.publishSnapshot(this.rebuildSnapshotFromState(), true)
+          return 'restored'
         } finally {
           this.actionPending = false
         }
@@ -233,12 +306,14 @@ export class IssueMonitorWorkerController {
         )
       }),
       this.orca.events.on('agent.status.changed', async (payload) => {
-        const result = this.tracker.applyEvent(payload)
-        if (!result.applied) return
         const id = payload.workspaceListId ?? payload.workspaceId
+        const tracker = id ? this.trackerFor(id) : this.detachedTracker
+        if (!tracker) return
+        const result = tracker.applyEvent(payload)
+        if (!result.applied) return
         if (id) {
           this.agentQueries.delete(id)
-          if (this.tracker.needsMetadata(result.sessionKey)) this.queueMetadata(id)
+          if (tracker === this.tracker && tracker.needsMetadata(result.sessionKey)) this.queueMetadata(id)
         }
         await this.publishEvent(!!result.newAttention)
       }),
@@ -251,7 +326,8 @@ export class IssueMonitorWorkerController {
           this.agentQueries.delete(removedId)
           clearTimeout(this.metadataTimers.get(removedId))
           this.metadataTimers.delete(removedId)
-          this.tracker.markWorkspaceRemoved(removedId)
+          if (this.lastRemoval?.record.workspaceId === removedId) this.lastRemoval = null
+          this.trackerFor(removedId)?.markWorkspaceRemoved(removedId)
         }
         await this.refresh('workspace.removed')
       }),
@@ -259,8 +335,9 @@ export class IssueMonitorWorkerController {
         await this.refreshFocusedWorkspaceAgents()
       }),
       this.orca.settings.onDidChange(async () => {
-        await this.loadSettings()
-        await this.refresh('settings-changed')
+        // A refresh already in progress may have read the previous opt-in.
+        if (this.inFlightRefresh) await this.inFlightRefresh
+        if (!this.disposed) await this.refresh('settings-changed')
       })
     )
 
@@ -280,8 +357,10 @@ export class IssueMonitorWorkerController {
         this.metadataTimers.has(workspaceId)) return
     const timer = setTimeout(async () => {
       try {
+        if (this.trackerFor(workspaceId) !== this.tracker) return
         const { agents } = await this.orca.host.call('agents.list', { workspaceId })
-        if (this.disposed || this.metadataTimers.get(workspaceId) !== timer) return
+        if (this.disposed || this.metadataTimers.get(workspaceId) !== timer ||
+            this.trackerFor(workspaceId) !== this.tracker) return
         if (this.tracker.enrichAgents(workspaceId, agents)) {
           await this.publishSnapshot(this.rebuildSnapshotFromState(), true)
         }
@@ -296,6 +375,7 @@ export class IssueMonitorWorkerController {
 
   async dispose(): Promise<void> {
     this.disposed = true
+    if (this.evidenceTimer) clearTimeout(this.evidenceTimer)
     if (this.eventTimer) {
       clearTimeout(this.eventTimer)
       this.eventTimer = undefined
@@ -339,7 +419,8 @@ export class IssueMonitorWorkerController {
       this.workflowFeedPath = typeof all.workflowFeedPath === 'string' ? all.workflowFeedPath : ''
       this.ghPath = typeof all.ghPath === 'string' ? all.ghPath : ''
     } catch {
-      // Keep safe defaults if settings:own is not yet available
+      // A previously enabled identity must not outlive an unreadable opt-in.
+      this.settings.enableGitHubSync = false
     }
   }
 
@@ -400,13 +481,22 @@ export class IssueMonitorWorkerController {
         ? await this.orca.host.call('workspace.list', { includeStatus: true })
         : await this.orca.host.call('workspace.list')
       this.hostWorkspaces = wsRes.workspaces
-      this.hostTruncated = Boolean(wsRes.truncated)
+      this.workspaceHosts.clear()
+      for (const ws of this.hostWorkspaces) {
+        this.workspaceHosts.set(ws.id, this.workspaceHosts.has(ws.id) ? null : ws.hostId)
+      }
+      for (const id of this.remoteTrackers.keys()) {
+        if (!this.hostWorkspaces.some(w => w.hostId === id)) this.remoteTrackers.delete(id)
+      }
+      this.hostTruncated = Boolean(wsRes.truncated || wsRes.statusTruncated)
       this.hostStatus = this.hostTruncated ? 'partial' : 'ok'
       this.lastHostSyncAt = syncTime
     } catch (err) {
       this.hostStatus = 'unavailable'
       this.degradedReason = `host-workspace-list-failed:${reason}`
       this.tracker.markAllStale()
+      this.detachedTracker.markAllStale()
+      for (const tracker of this.remoteTrackers.values()) tracker.markAllStale()
       this.orca.log(`workspace.list failed: ${redactDisplayText(String(err), 200)}`)
     }
 
@@ -420,10 +510,12 @@ export class IssueMonitorWorkerController {
     }
 
     // 2. Read linked GitHub issues via local Orca CLI (opt-in setting, strictly read-only)
+    let paired: Promise<PairedSnapshot | undefined> | undefined
     if (!this.settings.enableCliDiscovery) {
       this.cliWorktrees = null
       this.cliTruncated = false
       this.omittedHosts = []
+      this.cliHosts = []
       this.cliStatus = 'disabled'
       this.degradedReason = 'cli-disabled'
     } else {
@@ -435,6 +527,10 @@ export class IssueMonitorWorkerController {
       this.cliStatus = cliRes.status
       this.cliTruncated = cliRes.truncated
       this.omittedHosts = cliRes.omittedHosts
+      this.cliHosts = cliRes.hosts
+      if (cliRes.hosts?.some(h => cliRes.omittedHosts.includes(h.id))) {
+        paired = this.pairedReader?.(cliRes).catch(() => undefined)
+      }
       // Preserve prior associations through previousSnapshot, explicitly marked stale.
       this.cliWorktrees = cliRes.worktrees
       if (cliRes.worktrees !== null) {
@@ -474,24 +570,14 @@ export class IssueMonitorWorkerController {
 
     // 4. Reconcile live agents per workspace
     await this.reconcileAllWorkspaceAgents(syncTime)
+    this.paired = await paired
 
-    // 5. Reconcile opt-in read-only GitHub issue, PR & CI status (batched & cached per repo)
+    // 5. Reconcile opt-in read-only GitHub issue, PR & CI status (batched per host, site and repo)
     const provisional = this.rebuildSnapshotFromState()
-    const ghTargets: GitHubIssueQueryTarget[] = provisional.issues.map((issue) => ({
-      host: issue.host,
-      owner: issue.owner,
-      repo: issue.repo,
-      repoFullName: issue.repoFullName,
-      number: issue.number
-    }))
-    const ghRes = await this.githubClient.sync({
-      enabled: this.settings.enableGitHubSync,
-      ghPath: this.ghPath,
-      targets: ghTargets,
-      force: reason === 'panel-button' || reason === 'manual-refresh' || reason === 'command'
-    })
+    const ghRes = await syncGitHubHosts(provisional.issues, this.settings.enableGitHubSync,
+      this.ghPath, this.githubClient, this.remoteGitHub)
     this.githubStatus = ghRes.status
-    this.githubRepos = ghRes.repos
+    this.githubResults = ghRes.results
     this.lastGitHubSyncAt = ghRes.lastSyncAt
     this.githubErrorKind = ghRes.errorKind
 
@@ -508,6 +594,7 @@ export class IssueMonitorWorkerController {
 
     if (canQueryByWorkspace) {
       const query = async (ws: HostWorkspaceRecord) => {
+        if (!this.trackerFor(ws.id)) return null
         const current = this.beginAgentQuery(ws.id)
         try {
           const res = await this.orca.host.call('agents.list', { workspaceId: ws.id })
@@ -524,23 +611,25 @@ export class IssueMonitorWorkerController {
       }
 
       // A failed agent enumeration must not look like an authoritative empty list.
-      if (results.some((item) => item.current() && !item.ok)) this.hostStatus = 'partial'
+      if (results.some((item) => item?.current() && !item.ok)) this.hostStatus = 'partial'
       for (const item of results) {
-        if (!item.current()) continue
+        if (!item?.current()) continue
+        const tracker = this.trackerFor(item.ws.id)
+        if (!tracker) continue
         if (item.ok && item.agents) {
-          this.tracker.reconcileWorkspaceAgents(
+          tracker.reconcileWorkspaceAgents(
             item.ws.id,
             item.agents,
             observedAt,
             !this.hostTruncated
           )
           if (item.agents.length === 0 && item.ws.status) {
-            this.tracker.applyWorkspaceStatusFallback(item.ws.id, item.ws.status, observedAt)
+            tracker.applyWorkspaceStatusFallback(item.ws.id, item.ws.status, observedAt)
           }
         } else {
-          this.tracker.reconcileWorkspaceAgents(item.ws.id, [], observedAt, false)
+          tracker.reconcileWorkspaceAgents(item.ws.id, [], observedAt, false)
           if (item.ws.status) {
-            this.tracker.applyWorkspaceStatusFallback(item.ws.id, item.ws.status, observedAt)
+            tracker.applyWorkspaceStatusFallback(item.ws.id, item.ws.status, observedAt)
           }
         }
       }
@@ -551,7 +640,7 @@ export class IssueMonitorWorkerController {
     await this.refreshFocusedWorkspaceAgents(false)
     for (const ws of this.hostWorkspaces) {
       if (ws.status) {
-        this.tracker.applyWorkspaceStatusFallback(ws.id, ws.status, observedAt)
+        this.trackerFor(ws.id)?.applyWorkspaceStatusFallback(ws.id, ws.status, observedAt)
       }
     }
   }
@@ -563,6 +652,8 @@ export class IssueMonitorWorkerController {
     try {
       const ctx = await this.orca.host.call('workspace.readContext')
       if (!ctx?.workspaceId) return
+      const tracker = this.trackerFor(ctx.workspaceId)
+      if (!tracker) return
       const current = this.beginAgentQuery(ctx.workspaceId)
       const observedAt = this.now()
       const scoped = this.orca.api.minor >= 10
@@ -570,8 +661,8 @@ export class IssueMonitorWorkerController {
         ? await this.orca.host.call('agents.list', { workspaceId: ctx.workspaceId })
         : await this.orca.host.call('agents.list')
       if (!scoped && (await this.orca.host.call('workspace.readContext'))?.workspaceId !== ctx.workspaceId) return
-      if (!current()) return
-      this.tracker.reconcileWorkspaceAgents(
+      if (!current() || tracker !== this.trackerFor(ctx.workspaceId)) return
+      tracker.reconcileWorkspaceAgents(
         ctx.workspaceId,
         res.agents,
         observedAt,
@@ -588,24 +679,39 @@ export class IssueMonitorWorkerController {
 
   private rebuildSnapshotFromState(): MonitorSnapshot {
     const agentsByWorkspace = new Map<string, AgentRecord[]>()
-    for (const agent of this.tracker.getAll()) {
-      if (!agent.workspaceId || agent.detached) continue
-      const list = agentsByWorkspace.get(agent.workspaceId) ?? []
-      list.push(agent)
-      agentsByWorkspace.set(agent.workspaceId, list)
+    for (const [hostId, tracker] of [['local', this.tracker] as const, ...this.remoteTrackers]) {
+      for (const agent of tracker.getAll()) {
+        if (!agent.workspaceId || agent.detached || this.workspaceHosts.get(agent.workspaceId) !== hostId) continue
+        const list = agentsByWorkspace.get(agent.workspaceId) ?? []
+        list.push(agent)
+        agentsByWorkspace.set(agent.workspaceId, list)
+      }
     }
 
+    // Merge only after local enumeration. A paired workspace must never be
+    // supplied to the local SDK or treated as a local action destination.
+    const paired = this.paired
+    const covered = paired?.host.observedAt ? paired : undefined
+    const omitted = this.omittedHosts.filter(id => id !== covered?.host.id)
+    const resolved = covered && !omitted.length && this.degradedReason === 'cli-omitted-hosts'
+    for (const [id, rows] of covered?.agents ?? []) agentsByWorkspace.set(id, rows)
     const next = reconcileSnapshot({
       now: this.now(),
-      hostWorkspaces: this.hostWorkspaces,
+      paired: paired?.host,
+      hostWorkspaces: covered
+        ? [...this.hostWorkspaces.filter(w => w.hostId !== covered.host.id), ...covered.workspaces]
+        : this.hostWorkspaces,
       hostProjects: this.hostProjects,
       hostTruncated: this.hostTruncated,
       hostStatus: this.hostStatus,
-      cliWorktrees: this.cliWorktrees,
+      cliWorktrees: covered
+        ? [...(this.cliWorktrees ?? []).filter(w => w.hostId !== covered.host.id), ...covered.worktrees]
+        : this.cliWorktrees,
+      cliHosts: this.cliHosts,
       cliTruncated: this.cliTruncated,
-      cliStatus: this.cliStatus,
-      omittedHosts: this.omittedHosts,
-      degradedReason: this.degradedReason,
+      cliStatus: resolved ? 'ok' : this.cliStatus,
+      omittedHosts: omitted,
+      degradedReason: resolved ? null : this.degradedReason,
       lastHostSyncAt: this.lastHostSyncAt,
       lastCliSyncAt: this.lastCliSyncAt,
       workflowFeedStatus: this.workflowFeedStatus,
@@ -619,9 +725,9 @@ export class IssueMonitorWorkerController {
       githubStatus: this.githubStatus,
       lastGitHubSyncAt: this.lastGitHubSyncAt,
       githubErrorKind: this.githubErrorKind,
-      githubRepos: this.githubRepos,
+      githubResults: this.githubResults,
       agentsByWorkspace,
-      detachedAgents: this.tracker.getDetached(),
+      detachedAgents: [...this.tracker.getDetached(), ...this.detachedTracker.getDetached()],
       previousSnapshot: this.snapshot,
       settings: this.settings
     })
@@ -641,6 +747,8 @@ export class IssueMonitorWorkerController {
     const gh = snapshot.sourceHealth.github
     return (
       this.isUnavailable(snapshot) ||
+      snapshot.sourceHealth.hosts?.some(h => h.state === 'partial' || h.state === 'truncated' ||
+        h.state === 'unavailable' || (h.state === 'unknown' && h.observedAt !== null)) ||
       snapshot.sourceHealth.host === 'stale' ||
       snapshot.sourceHealth.host === 'partial' ||
       snapshot.sourceHealth.cli === 'stale' ||
@@ -682,6 +790,20 @@ export class IssueMonitorWorkerController {
   private async publishSnapshot(snapshot: MonitorSnapshot, persist: boolean): Promise<void> {
     if (this.disposed) return
     this.snapshot = snapshot
+    if (this.evidenceTimer) clearTimeout(this.evidenceTimer)
+    let expiry = nextEvidenceExpiry(snapshot.issues, snapshot.generatedAt)
+    for (const h of snapshot.sourceHealth.hosts ?? []) {
+      if (h.id !== 'local' && h.observedAt && h.observedAt + REMOTE_FRESH_MS > snapshot.generatedAt) {
+        expiry = Math.min(expiry, h.observedAt + REMOTE_FRESH_MS)
+      }
+    }
+    if (Number.isFinite(expiry)) {
+      // Reclassify the cached evidence locally, without polling GitHub or the host.
+      this.evidenceTimer = setTimeout(() => {
+        if (this.disposed || this.inFlightRefresh) return
+        void this.publishSnapshot(this.rebuildSnapshotFromState(), false)
+      }, Math.max(1, expiry - this.now()))
+    }
     if (persist && this.eventTimer) {
       clearTimeout(this.eventTimer)
       this.eventTimer = undefined

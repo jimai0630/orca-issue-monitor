@@ -102,6 +102,16 @@ export function buildSessionKey(params: {
   return `unknown:${ws}`
 }
 
+// Delivery order alone cannot distinguish an old result from a new turn.
+// Missing or tied times never let done displace active work. An untimed
+// update to an already idle session invalidates its previous result.
+function supersededBy(current: AgentRecord, state: HostAgentListItem['state'], startedAt: number) {
+  const endingActiveTurn = state === 'done' && !current.turnEnded
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return endingActiveTurn
+  return startedAt < (current.stateStartedAt ?? 0) ||
+    (endingActiveTurn && startedAt === current.stateStartedAt)
+}
+
 export class ActivityTracker {
   private readonly sessions = new Map<string, AgentRecord>()
   // Retain the most recent dismissed turn marker, including stale sessions.
@@ -134,6 +144,25 @@ export class ActivityTracker {
       }
       this.sessions.delete(key)
     }
+  }
+
+  restoreRemovedRecord(record: AgentRecord): boolean {
+    const { sessionKey: key, paneKey, terminalId } = record
+    if (this.sessions.has(key)) return false
+    if (record.sessionId && (record.stateStartedAt ?? 0) > 0 &&
+        this.dismissed.get(key) !== JSON.stringify([record.workspaceId, terminalId, record.stateStartedAt])) {
+      return false
+    }
+    // Historical rows never reclaim a pane or terminal from a newer session.
+    if (record.live && !record.stale && !record.paneReused) {
+      if ((terminalId && this.terminalOccupants.has(terminalId)) ||
+          (paneKey && this.paneOccupants.has(paneKey))) return false
+      if (terminalId) this.terminalOccupants.set(terminalId, key)
+      if (paneKey) this.paneOccupants.set(paneKey, key)
+    }
+    this.dismissed.delete(key)
+    this.sessions.set(key, record)
+    return true
   }
 
   private dismissedTurn(key: string, workspaceId: string | null, startedAt: number): boolean {
@@ -211,12 +240,17 @@ export class ActivityTracker {
         : null
 
     const sessionKey = buildSessionKey({ sessionId, workspaceId, terminalId, paneKey })
-    const effectiveState = event.mainAgent?.state ?? event.state
-    const outcome = event.mainAgent?.outcome ?? null
+    // A terminal still reporting active work cannot be promoted by a nested done report.
+    const conflictingDone = event.mainAgent?.state === 'done' && event.state !== 'done'
+    const effectiveState = conflictingDone ? event.state : event.mainAgent?.state ?? event.state
+    const outcome = effectiveState === 'done' ? event.mainAgent?.outcome ?? null : null
     const stateStartedAt =
-      typeof event.mainAgent?.stateStartedAt === 'number'
+      !conflictingDone && typeof event.mainAgent?.stateStartedAt === 'number'
         ? event.mainAgent.stateStartedAt
         : event.receivedAt
+    const outcomeStartedAt = outcome && sessionId && terminalId && workspaceId &&
+      Number.isFinite(event.mainAgent?.stateStartedAt) && stateStartedAt > 0
+      ? stateStartedAt : null
     const { activityState, turnEnded } = mapRawAgentState(effectiveState, outcome)
     if (this.dismissedTurn(sessionKey, workspaceId, stateStartedAt)) {
       return { applied: false, reason: 'duplicate', sessionKey, paneReusedSessionKey: null }
@@ -224,7 +258,11 @@ export class ActivityTracker {
 
     for (const owner of [paneKey && this.paneOccupants.get(paneKey),
       terminalId && this.terminalOccupants.get(terminalId)]) {
-      if (owner && owner !== sessionKey && (this.sessions.get(owner)?.lastObservedAt ?? 0) > event.receivedAt) {
+      if (!owner || owner === sessionKey) continue
+      const current = this.sessions.get(owner)
+      if (current && (current.lastObservedAt > event.receivedAt ||
+          (current.stateStartedAt ?? 0) > stateStartedAt ||
+          (current.sessionId && current.stateStartedAt === stateStartedAt))) {
         return { applied: false, reason: 'late-event', sessionKey, paneReusedSessionKey: null }
       }
     }
@@ -234,20 +272,19 @@ export class ActivityTracker {
     const existing = this.sessions.get(sessionKey)
     if (existing) {
       if (
+        existing.live && !existing.stale && !existing.paneReused &&
         existing.lastObservedAt === event.receivedAt &&
         existing.rawState === effectiveState &&
+        existing.lastOutcome === outcome &&
+        (existing.outcomeStartedAt ?? null) === outcomeStartedAt &&
+        existing.workspaceId === workspaceId &&
         existing.stateStartedAt === stateStartedAt &&
         existing.terminalId === terminalId &&
         existing.paneKey === paneKey
       ) {
         return { applied: false, reason: 'duplicate', sessionKey, paneReusedSessionKey: null }
       }
-      if (
-        event.receivedAt < existing.lastObservedAt ||
-        (event.receivedAt === existing.lastObservedAt &&
-          existing.stateStartedAt !== null &&
-          stateStartedAt < existing.stateStartedAt)
-      ) {
+      if (event.receivedAt < existing.lastObservedAt || supersededBy(existing, effectiveState, stateStartedAt)) {
         return { applied: false, reason: 'late-event', sessionKey, paneReusedSessionKey: null }
       }
     }
@@ -306,7 +343,8 @@ export class ActivityTracker {
       activityState,
       rawState: effectiveState,
       turnEnded,
-      lastOutcome: outcome ?? existing?.lastOutcome ?? null,
+      lastOutcome: outcome,
+      outcomeStartedAt,
       stateStartedAt,
       lastObservedAt: event.receivedAt,
       live: true,
@@ -345,7 +383,7 @@ export class ActivityTracker {
       this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, item.state, item.stateStartedAt, item.agent)
       const existing = this.sessions.get(sessionKey)
       if (existing?.live && (existing.lastObservedAt > observedAt ||
-          item.stateStartedAt < (existing.stateStartedAt ?? 0))) {
+          supersededBy(existing, item.state, item.stateStartedAt))) {
         if (existing.workspaceId === workspaceId && existing.terminalId === terminalId) {
           this.sessions.set(sessionKey, {
             ...existing, agentKind: existing.agentKind ?? item.agent,
@@ -361,7 +399,16 @@ export class ActivityTracker {
     }
 
     for (const { item, sessionKey, sessionId, terminalId, existing } of updates) {
-      const { activityState, turnEnded } = mapRawAgentState(item.state, existing?.lastOutcome)
+      // agents.list carries no result. It can corroborate a previously observed
+      // event only while this exact done state still owns the terminal.
+      // Keep an explicit unconfirmed guard after restart until a different turn is seen.
+      const sameDone = existing && !existing.paneReused &&
+        (existing.lastOutcome === 'unconfirmed' || (existing.live && !existing.stale)) &&
+        existing.workspaceId === workspaceId && existing.sessionId === sessionId &&
+        existing.terminalId === terminalId && existing.rawState === 'done' && item.state === 'done' &&
+        item.stateStartedAt === existing.stateStartedAt
+      const outcome = sameDone ? existing.lastOutcome : null
+      const { activityState, turnEnded } = mapRawAgentState(item.state, outcome)
       if (terminalId) {
         const priorKey = this.terminalOccupants.get(terminalId)
         if (priorKey && priorKey !== sessionKey) {
@@ -397,7 +444,8 @@ export class ActivityTracker {
         activityState,
         rawState: item.state,
         turnEnded,
-        lastOutcome: existing?.lastOutcome ?? null,
+        lastOutcome: outcome,
+        outcomeStartedAt: sameDone ? existing.outcomeStartedAt : null,
         stateStartedAt: item.stateStartedAt,
         lastObservedAt: Math.max(observedFromAgent, existing?.lastObservedAt ?? 0),
         live: true,

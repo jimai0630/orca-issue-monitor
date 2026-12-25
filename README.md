@@ -11,19 +11,21 @@ An Orca sidebar & status bar plugin for tracking GitHub issues across worktrees 
 ## Key Capabilities (`v0.4.0` development version)
 
 - **Zero-credential local preview (default)**: Groups Orca worktrees and live agents by canonical `(provider, host, owner/repo, issueNumber)` so equally numbered issues in different repositories or GitHub Enterprise hosts never collide.
-- **Accurate live activity & attention state machine**: Separates `blocked`, `waiting`, `working`, `idle`, and `unknown`, never treats a finished agent turn (`done`) as issue completion or PR readiness, detects reused panes, and recovers stale cache across worker restarts.
+- **Agent turns and issue status** are tracked separately. Running, Waiting, Completed, Failed, Idle and Expired describe a session. Completed and Failed require an explicit result for the current turn. A bare `done` stays Idle.
+- **Issue filters** show All, Attn, Active, Merge and Done. Select To do below the tabs to see open issues without progress signals. Each GitHub site, repository and issue number counts once across hosts. Current GitHub closure takes priority while the agent row keeps its own activity. Worktree PRs and GitHub closing links are labeled separately. Merge requires explicit approval, clean mergeability and successful checks on the PR head. Expired, unavailable and disabled sources are identified separately.
+- **Host filter** uses local Orca data by default. This development build can also read worktree links and agent metadata from a single pinned pairing during refresh. Selecting a host only filters the snapshot. Remote entries are read-only. Missing coverage does not establish that a device is offline. See [privacy and permissions](docs/privacy-and-permissions.md).
 - **Safe click-to-jump navigation**: Re-resolves live workspaces, terminals, and sessions on click, prompts when multiple live destinations match, refuses to focus a replacement agent on a reused pane, and **never** requests `terminal:send` or `agent:launch`.
 - **Opt-in versioned workflow progress (`v0.2.0`)**: Disabled by default. Reads a user-selected bounded local `.jsonl`/`.ndjson`/`.json` feed (`schemaVersion: 1`) with traversal/symlink/size guards, secret redaction, stage history (`analysis` → `finalization`), review rounds, 4 distinct pause types (`decision`, `agent-prompt`, `workflow-blockage`, `uncertain-handoff`), and strict **local PR readiness** derivation. Never accepts approvals from the panel.
-- **Opt-in read-only GitHub PR & CI reconciliation (`v0.3.0`)**: Disabled by default. Batches and caches read-only `gh api graphql` queries per active repository, distinguishes draft/open/closed-unmerged/merged PRs and pending/failing CI, surfaces ambiguous matches without guessing, and never lets a merged PR hide a remaining local workflow blocker.
+- **Opt-in read-only GitHub PR & CI reconciliation (`v0.3.0`)**: Disabled by default. Batches read-only `gh api graphql` queries by execution host, GitHub site and repository, distinguishes draft/open/closed-unmerged/merged PRs and pending/failing CI, surfaces ambiguous matches without guessing, and never lets a merged PR hide a remaining local workflow blocker.
 - **Bilingual & theme-aware**: Full English (`en`) and Simplified Chinese (`zh-CN`) UI with instant toggle, keyboard-accessible Orca components, and light/dark theme support.
 
 ---
 
 ## Agent controls
 
-Use `#42` for an exact Issue number and `PR #107` for a linked pull request. Search for `is:stale` to inspect history or `is:waiting` for waiting and blocked sessions. **Matching sessions only** narrows text results to the matching rows. Long lists have page controls. Matching sessions are highlighted inside temporarily expanded groups. Clearing the search restores your usual view. Agent rows pair provider names with [icons from Orca](assets/agents/NOTICE.md) and fall back to native category icons when an image is missing. Open **…** to inspect the original name and worktree or return to a waiting conversation.
+Use `#42` for an exact Issue number and `PR #107` for a linked pull request. Search for `is:stale` to inspect history or `is:waiting` for waiting and blocked sessions. **Matching sessions only** narrows text results to the matching rows. Long lists have page controls. Matching sessions are highlighted inside temporarily expanded groups. Clearing the search restores your usual view. Agent rows pair provider names with [icons from Orca](assets/agents/NOTICE.md) and fall back to native category icons when an image is missing. Select a live session or its crosshair to verify and open it in one step. **Details** shows the original name and worktree without switching terminals.
 
-**Verify & focus** rechecks the idle turn and focuses its terminal. Check it again in Orca before closing it manually. **Remove record** asks for separate confirmation and only updates the monitor's local list. Stale records are grouped by issue. A missing remote host still permits fresh verification of uniquely identified local worktrees. Truncation, changed identities or failed checks stop cleanup. See [agent controls and limitations](docs/agent-controls.md).
+For idle sessions, focusing also checks that the same turn is still idle. The trash icon removes one verified monitor record in a single click. **Undo** restores the last removal. Bulk cleanup still requires confirmation. Neither operation closes terminals or deletes Orca history. Stale records are grouped by issue. A missing remote host still permits fresh verification of uniquely identified local worktrees. Truncation, changed identities or failed checks stop cleanup. See [agent controls and limitations](docs/agent-controls.md).
 
 ## Screenshots (100% Synthetic Data)
 
@@ -70,6 +72,7 @@ Review Orca's approval prompt for the plugin's capabilities (`workspace:read`, `
      ```
 2. **Read-Only GitHub PR & CI Reconciliation** (`enableGitHubSync: false`):
    - Authenticate `gh` (`gh auth login`), then enable **Reconcile GitHub Issue, PR & CI Status** in Issue Monitor settings.
+   - Use the panel’s source details to turn GitHub sync on or off. Each host uses its own gh login. Remote-only issues never go to local gh. This development build supports one explicitly [bound Parallels guest](docs/privacy-and-permissions.md). Other hosts without a verified transport show unavailable. Host filters do not change query scope. The panel distinguishes verified, unavailable and expired observations.
 
 ---
 

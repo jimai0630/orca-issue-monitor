@@ -1,3 +1,4 @@
+import { sharedTerminal } from './hosts'
 import type { HostApi, HostApiVersion, HostCallError } from 'orca/host'
 import type {
   MonitorSnapshot,
@@ -37,7 +38,8 @@ async function listLiveWorkspaces(
     if (res.truncated) return { ok: false, code: 'truncated' }
     return {
       ok: true,
-      workspaces: res.workspaces.map((ws) => ({
+      workspaces: res.workspaces.filter(ws => ws.hostId === 'local' &&
+        res.workspaces.filter(w => w.id === ws.id).length === 1).map((ws) => ({
         id: ws.id,
         name: ws.name,
         branch: ws.branch
@@ -207,6 +209,13 @@ export async function resolveAndNavigate(
   snapshot: MonitorSnapshot | null,
   request: NavigateRequest
 ): Promise<NavigateResult> {
+  if (request.workspaceId && snapshot) {
+    const known = [...snapshot.issues.flatMap(i => i.worktrees), ...snapshot.unassignedWorkspaces]
+    if (known.some(w => w.workspaceId === request.workspaceId && w.hostId !== 'local')) {
+      return { status: 'stale', reason: 'workspace-missing', message: 'Read-only host.',
+        fallbackWorkspaceId: null, fallbackWorkspaceName: null }
+    }
+  }
   const liveWorkspacesRes = await listLiveWorkspaces(runtime)
   if (!liveWorkspacesRes.ok) {
     return {
@@ -295,7 +304,7 @@ export async function resolveAndNavigate(
       }
 
       const liveTerminalId = exactSession.terminalId
-      if (!liveTerminalId || !liveTerminals?.has(liveTerminalId)) {
+      if (!liveTerminalId || !liveTerminals?.has(liveTerminalId) || sharedTerminal(snapshot, liveTerminalId)) {
         return {
           status: 'stale',
           reason: 'terminal-missing',
@@ -345,7 +354,8 @@ export async function resolveAndNavigate(
     }
 
     const liveWorktrees: LiveWorkspaceSummary[] = []
-    for (const wt of issue.worktrees) {
+    const localWorktrees = issue.worktrees.filter(w => w.hostId === 'local' && !w.stale)
+    for (const wt of localWorktrees) {
       const liveWs = liveById.get(wt.workspaceId)
       if (liveWs) liveWorktrees.push(liveWs)
     }
@@ -361,7 +371,7 @@ export async function resolveAndNavigate(
     }
 
     const terminalTargets: NavigationDestination[] = []
-    let incomplete = issue.stale || liveWorktrees.length !== issue.worktrees.length
+    let incomplete = liveWorktrees.length !== localWorktrees.length
     for (const ws of liveWorktrees) {
       const [liveTerminals, liveAgents] = await Promise.all([
         listLiveTerminals(runtime, ws.id),
@@ -373,7 +383,7 @@ export async function resolveAndNavigate(
       }
       for (const agent of liveAgents) {
         if (!agent.sessionId || !agent.terminalId || !liveTerminals.has(agent.terminalId) ||
-            !uniqueLiveSession(liveAgents, agent.sessionId)) {
+            !uniqueLiveSession(liveAgents, agent.sessionId) || sharedTerminal(snapshot, agent.terminalId)) {
           incomplete = true
           continue
         }

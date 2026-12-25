@@ -1,6 +1,8 @@
 import type {
   AgentRecord,
   GitHubErrorKind,
+  GitHubIssueDeliveryStatus,
+  HostObservation,
   IssueGroup,
   MonitorSettingsSnapshot,
   MonitorSnapshot,
@@ -10,13 +12,15 @@ import type {
   UnassignedWorkspace,
   WorktreeSummary
 } from '../protocol'
-import { agentMatchesSearch } from './agent-display'
+import { hostKey, observeHosts, REMOTE_FRESH_MS } from './hosts'
+import { classifyIssue, selectGitHubEvidence } from './issue-status'
+import { agentMatchesSearch, isStale } from './agent-display'
 import { activityPriority, sortAgents, summarizeIssueActivity, type HostWorkspaceStatus } from './activity'
 import { reconcileGitHubIssueStatus, type RawGitHubRepoSnapshot } from './github-reconcile'
 import { extractWorktreeIssueLinks, type CliWorktreeRecord } from './identity'
 import type { WorkflowEventV1 } from './workflow-events'
 import { deriveLocalPrReadiness } from './pr-readiness'
-import { deriveIssueWorkflowProgress, pauseNeedsAttention } from './workflow-state'
+import { deriveIssueWorkflowProgress } from './workflow-state'
 
 export interface HostWorkspaceRecord {
   id: string
@@ -40,12 +44,14 @@ export interface HostProjectRecord {
 }
 
 export interface ReconcileInput {
+  paired?: HostObservation
   now: number
   hostWorkspaces: readonly HostWorkspaceRecord[]
   hostProjects: readonly HostProjectRecord[]
   hostTruncated: boolean
   hostStatus: SourceStatus
   cliWorktrees: readonly CliWorktreeRecord[] | null
+  cliHosts?: { id: string; name: string | null }[]
   cliTruncated: boolean
   cliStatus: SourceStatus
   omittedHosts: readonly string[]
@@ -64,6 +70,12 @@ export interface ReconcileInput {
   lastGitHubSyncAt?: number | null
   githubErrorKind?: GitHubErrorKind | null
   githubRepos?: ReadonlyMap<string, RawGitHubRepoSnapshot>
+  githubResults?: ReadonlyMap<string, {
+    repos: ReadonlyMap<string, RawGitHubRepoSnapshot>
+    errorKind: GitHubErrorKind | null
+    queriesExecuted: number
+    status: SourceStatus
+  }>
   agentsByWorkspace: ReadonlyMap<string, readonly AgentRecord[]>
   detachedAgents: readonly AgentRecord[]
   previousSnapshot: MonitorSnapshot | null
@@ -125,7 +137,7 @@ function sortWorktreesAttentionFirst(worktrees: readonly WorktreeSummary[]): Wor
 export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
   const projectNameById = new Map<string, string>()
   for (const project of input.hostProjects) {
-    projectNameById.set(project.id, project.name)
+    projectNameById.set(hostKey(project.hostId, project.id), project.name)
   }
 
   const cliById = new Map<string, CliWorktreeRecord>()
@@ -134,21 +146,30 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
   const ambiguousPaths = new Set<string>()
   if (input.cliWorktrees) {
     for (const wt of input.cliWorktrees) {
+      if (!wt.hostId || (wt.identity?.executionHostId && wt.identity.executionHostId !== wt.hostId)) continue
       const ids = new Set([wt.id])
       if (wt.identity?.key) {
         ids.add(`identity:${wt.identity.key}`)
         ids.add(wt.identity.key)
       }
       for (const id of ids) {
-        if (cliById.has(id)) ambiguousIds.add(id)
-        cliById.set(id, wt)
+        const key = hostKey(wt.hostId, id)
+        if (cliById.has(key)) ambiguousIds.add(key)
+        cliById.set(key, wt)
       }
-      const path = `${wt.hostId ?? 'local'}::${wt.path}`
+      const path = hostKey(wt.hostId, wt.path)
       if (cliByHostPath.has(path)) ambiguousPaths.add(path)
       cliByHostPath.set(path, wt)
     }
   }
   const omittedHostSet = new Set(input.omittedHosts)
+  const currentHosts = new Set(input.hostWorkspaces.map(w => w.hostId))
+  const seenIds = new Set<string>()
+  const duplicateIds = new Set<string>()
+  for (const w of input.hostWorkspaces) {
+    if (seenIds.has(w.id)) duplicateIds.add(w.id)
+    seenIds.add(w.id)
+  }
   const verifiedLocalWorkspaces: string[] = []
 
   const isHostComplete = input.hostStatus === 'ok' && !input.hostTruncated
@@ -160,9 +181,10 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
   if (input.previousSnapshot) {
     for (const issue of input.previousSnapshot.issues) {
       for (const wt of issue.worktrees) {
-        const list = priorIssueRefsByWorkspace.get(wt.workspaceId) ?? []
+        const key = hostKey(wt.hostId, wt.workspaceId)
+        const list = priorIssueRefsByWorkspace.get(key) ?? []
         list.push(issue)
-        priorIssueRefsByWorkspace.set(wt.workspaceId, list)
+        priorIssueRefsByWorkspace.set(key, list)
       }
     }
   }
@@ -177,7 +199,6 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     number: number
     title: string | null
     url: string | null
-    completed: boolean
     worktrees: Map<string, WorktreeSummary>
     stale: boolean
   }
@@ -195,7 +216,6 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     number: number
     title: string | null
     url: string | null
-    completed?: boolean
     stale?: boolean
   }): MutableIssueBucket => {
     const existing = issueBuckets.get(ref.canonicalKey)
@@ -214,7 +234,6 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       number: ref.number,
       title: ref.title,
       url: ref.url,
-      completed: ref.completed ?? false,
       worktrees: new Map(),
       stale: ref.stale ?? false
     }
@@ -223,13 +242,40 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
   }
 
   for (const ws of input.hostWorkspaces) {
-    seenWorkspaceIds.add(ws.id)
-    const cliMatch =
-      cliById.get(ws.id) ?? cliByHostPath.get(`${ws.hostId ?? 'local'}::${ws.path}`) ?? null
-    const agents = sortAgents(input.agentsByWorkspace.get(ws.id) ?? [])
+    const key = hostKey(ws.hostId, ws.id)
+    const pathKey = hostKey(ws.hostId, ws.path)
+    seenWorkspaceIds.add(key)
+    const byId = cliById.get(key)
+    const byPath = cliByHostPath.get(pathKey)
+    const ambiguous = ambiguousIds.has(key) || (!byId && ambiguousPaths.has(pathKey)) ||
+      (byId && byPath && byId !== byPath)
+    const cliMatch = ambiguous || omittedHostSet.has(ws.hostId ?? '') ? null : byId ?? byPath
+    const paired = ws.hostId === input.paired?.id ? input.paired : undefined
+    const observedAt = paired ? paired.observedAt : input.lastHostSyncAt
+    const expired = !!ws.hostId && ws.hostId !== 'local' &&
+      (!observedAt || observedAt > input.now || input.now - observedAt >= REMOTE_FRESH_MS)
+    const unavailable = expired || (!paired && (input.hostStatus === 'unavailable' || input.hostStatus === 'stale')) ||
+      duplicateIds.has(ws.id) || omittedHostSet.has(ws.hostId ?? '')
+    const source = duplicateIds.has(ws.id) ? [] : input.agentsByWorkspace.get(ws.id) ?? []
+    const agents = sortAgents(source.map(a => {
+      const row = unavailable ? { ...a, stale: true, live: false } : a
+      return ws.hostId && ws.hostId !== 'local'
+        ? { ...row, remoteHostId: ws.hostId, sessionKey: 'remote:' + hostKey(ws.hostId, a.sessionKey) }
+        : row
+    }))
+    if (paired && paired.state !== 'paired') {
+      const previous = priorIssueRefsByWorkspace.get(key)?.[0]?.worktrees.find(
+        w => w.hostId === ws.hostId && w.workspaceId === ws.id)
+      const old = previous ?? input.previousSnapshot?.unassignedWorkspaces.find(
+        w => w.hostId === ws.hostId && w.workspaceId === ws.id)
+      const seen = new Set(agents.map(a => a.sessionKey))
+      for (const a of old?.agents ?? []) {
+        if (!seen.has(a.sessionKey)) agents.push({ ...a, stale: true, live: false })
+      }
+    }
     const projectId = cliMatch?.projectId ?? ws.projectId ?? null
     const projectName =
-      ws.project ?? (projectId ? projectNameById.get(projectId) ?? null : null)
+      ws.project ?? (projectId ? projectNameById.get(hostKey(ws.hostId, projectId)) ?? null : null)
     const maxKnownActivityAt = Math.max(
       ws.status?.lastActivityAt ?? 0,
       cliMatch?.lastActivityAt ?? 0,
@@ -237,7 +283,6 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     )
     const lastObservedAt = maxKnownActivityAt > 0 ? maxKnownActivityAt : input.now
     const hostId = ws.hostId ?? cliMatch?.hostId ?? null
-    const isHostOmitted = hostId !== null && omittedHostSet.has(hostId)
 
     if (cliMatch) {
       const extracted = extractWorktreeIssueLinks(cliMatch)
@@ -246,8 +291,8 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
         if (input.cliStatus === 'partial' && !input.cliTruncated && omittedHostSet.size &&
             !omittedHostSet.has('local') && ws.hostId === 'local' && cliMatch.hostId === 'local' &&
             (cliMatch.identity?.executionHostId ?? 'local') === 'local' &&
-            cliById.get(ws.id) === cliMatch && !ambiguousIds.has(ws.id) &&
-            cliMatch.path === ws.path && !ambiguousPaths.has(`local::${ws.path}`)) {
+            byId === cliMatch && !ambiguousIds.has(key) &&
+            cliMatch.path === ws.path && !ambiguousPaths.has(pathKey)) {
           verifiedLocalWorkspaces.push(ws.id)
         }
         const wtSummary: WorktreeSummary = {
@@ -261,15 +306,19 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
           projectName,
           pullRequests: extracted.pullRequests,
           agents,
-          stale: isHostOmitted,
+          stale: unavailable,
+          observedAt: observedAt ?? undefined,
           lastObservedAt
         }
         for (const issueRef of extracted.issues) {
           const bucket = ensureBucket(issueRef)
-          bucket.worktrees.set(ws.id, wtSummary)
+          const pullRequests = extracted.pullRequests.filter(pr =>
+            pr.host.toLowerCase() === issueRef.host.toLowerCase() &&
+            pr.repoFullName.toLowerCase() === issueRef.repoFullName.toLowerCase())
+          bucket.worktrees.set(key, { ...wtSummary, pullRequests })
         }
       } else {
-        unassignedMap.set(ws.id, {
+        unassignedMap.set(key, {
           workspaceId: ws.id,
           kind: ws.kind,
           name: ws.name || cliMatch.displayName || ws.path,
@@ -281,7 +330,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
           reason: extracted.ambiguousReason ? 'ambiguous' : 'unlinked',
           detail: extracted.ambiguousReason,
           agents,
-          stale: false,
+          stale: unavailable,
           lastObservedAt
         })
       }
@@ -289,9 +338,11 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     }
 
     // No CLI match for this workspace: if CLI was degraded/partial and we had prior issue bindings, preserve them as stale
-    const priorIssues = !isCliComplete ? priorIssueRefsByWorkspace.get(ws.id) : undefined
+    const priorIssues = !isCliComplete || ambiguous ? priorIssueRefsByWorkspace.get(key) : undefined
     if (priorIssues && priorIssues.length > 0) {
+      const priorTree = priorIssues[0].worktrees.find(w => hostKey(w.hostId, w.workspaceId) === key)!
       const wtSummary: WorktreeSummary = {
+        ...priorTree,
         workspaceId: ws.id,
         kind: ws.kind,
         name: ws.name,
@@ -300,10 +351,9 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
         hostId: ws.hostId,
         projectId,
         projectName,
-        pullRequests: [],
-        agents,
+        agents: priorTree.agents.map(a => ({ ...a, stale: true, live: false })),
         stale: true,
-        lastObservedAt
+        lastObservedAt: priorTree.lastObservedAt
       }
       for (const priorIssue of priorIssues) {
         const bucket = ensureBucket({
@@ -315,14 +365,13 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
           number: priorIssue.number,
           title: priorIssue.title,
           url: priorIssue.url,
-          completed: priorIssue.completed,
           stale: true
         })
         bucket.stale = true
-        bucket.worktrees.set(ws.id, wtSummary)
+        bucket.worktrees.set(key, wtSummary)
       }
     } else {
-      unassignedMap.set(ws.id, {
+      unassignedMap.set(key, {
         workspaceId: ws.id,
         kind: ws.kind,
         name: ws.name,
@@ -331,13 +380,13 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
         hostId: ws.hostId,
         projectId,
         projectName,
-        reason: 'unlinked',
+        reason: ambiguous ? 'ambiguous' : 'unlinked',
         detail:
           input.cliStatus === 'unavailable' || input.cliStatus === 'disabled'
             ? input.cliStatus
             : null,
         agents,
-        stale: !isCliComplete && input.cliStatus !== 'disabled',
+        stale: unavailable || (!isCliComplete && input.cliStatus !== 'disabled'),
         lastObservedAt
       })
     }
@@ -345,10 +394,14 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
 
   // If the host workspace list was incomplete/truncated, preserve previously known issues/worktrees as stale
   // so an incomplete result can NEVER remove an issue or mark it complete.
-  if (!isHostComplete && input.previousSnapshot) {
+  const preserve = (host: string | null) => !isHostComplete || omittedHostSet.has(host ?? '') ||
+    (host === input.paired?.id && input.paired.state !== 'paired') ||
+    (!!host && host !== 'local' && !currentHosts.has(host))
+  if (input.previousSnapshot) {
     for (const prevIssue of input.previousSnapshot.issues) {
       for (const prevWt of prevIssue.worktrees) {
-        if (seenWorkspaceIds.has(prevWt.workspaceId)) continue
+        const key = hostKey(prevWt.hostId, prevWt.workspaceId)
+        if (seenWorkspaceIds.has(key) || !preserve(prevWt.hostId)) continue
         const bucket = ensureBucket({
           canonicalKey: prevIssue.canonicalKey,
           host: prevIssue.host,
@@ -358,27 +411,23 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
           number: prevIssue.number,
           title: prevIssue.title,
           url: prevIssue.url,
-          completed: prevIssue.completed,
           stale: true
         })
         bucket.stale = true
-        const latestAgents = sortAgents(
-          input.agentsByWorkspace.get(prevWt.workspaceId) ??
-            prevWt.agents.map((a) => ({ ...a, stale: true, live: false }))
-        )
-        bucket.worktrees.set(prevWt.workspaceId, {
+        bucket.worktrees.set(key, {
           ...prevWt,
-          agents: latestAgents,
+          agents: prevWt.agents.map(a => ({ ...a, stale: true, live: false })),
           stale: true
         })
       }
     }
 
     for (const prevUnassigned of input.previousSnapshot.unassignedWorkspaces) {
-      if (seenWorkspaceIds.has(prevUnassigned.workspaceId)) continue
-      if (unassignedMap.has(prevUnassigned.workspaceId)) continue
-      unassignedMap.set(prevUnassigned.workspaceId, {
+      const key = hostKey(prevUnassigned.hostId, prevUnassigned.workspaceId)
+      if (seenWorkspaceIds.has(key) || !preserve(prevUnassigned.hostId)) continue
+      unassignedMap.set(key, {
         ...prevUnassigned,
+        agents: prevUnassigned.agents.map(a => ({ ...a, stale: true, live: false })),
         stale: true
       })
     }
@@ -417,13 +466,17 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       0
     )
     const summary = summarizeIssueActivity(
-      allAgents,
+      allAgents.filter(a => !isStale(a)),
       fallbackObservedAt > 0 ? fallbackObservedAt : input.now
     )
     const issueWfEvents = workflowEventsByIssue.get(bucket.canonicalKey) ?? []
+    const localTrees = worktrees.filter(w => w.hostId === 'local' && !w.stale)
+    const localIds = new Set(localTrees.map(w => w.workspaceId))
+    const localAgents = allAgents.filter(a => !a.remoteHostId && !isStale(a) &&
+      a.workspaceId && localIds.has(a.workspaceId))
     const workflow = deriveIssueWorkflowProgress(
       issueWfEvents,
-      allAgents,
+      localAgents,
       Boolean(input.workflowFeedStale)
     )
     const activeRunEvents = workflow
@@ -432,38 +485,37 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     const localReadiness = deriveLocalPrReadiness({
       workflow,
       activeRunEvents,
-      worktrees,
-      agents: allAgents,
+      worktrees: localTrees,
+      agents: localAgents,
       feedStale: Boolean(input.workflowFeedStale)
     })
 
+    const linked = new Set(localReadiness.existingPrNumbers)
+    for (const tree of worktrees) for (const pr of tree.pullRequests) linked.add(pr.number)
+    localReadiness.existingPrNumbers = [...linked].sort((a, b) => a - b)
+
     const ghRepoKey = `${bucket.host.toLowerCase()}::${bucket.repoFullName.toLowerCase()}`
-    const repoSnapshot = input.githubRepos?.get(ghRepoKey) ?? null
-    const github = reconcileGitHubIssueStatus({
-      issueNumber: bucket.number,
-      repoFullName: bucket.repoFullName,
-      repoSnapshot,
-      worktrees,
-      workflow,
-      localReadiness,
-      agents: allAgents
-    })
-
-    const workflowAttention = workflow ? pauseNeedsAttention(workflow.pause) : false
-    const githubAttention =
-      github !== null &&
-      (github.deliveryPhase === 'checks-failing' ||
-        github.deliveryPhase === 'merged-with-blocker' ||
-        github.deliveryPhase === 'ambiguous-pr')
-    const needsAttention = summary.needsAttention || workflowAttention || githubAttention
-    const hasConcurrentWork = needsAttention && summary.counts.working > 0
-
-    // Issue is marked completed ONLY when GitHub confirms closure, NO workflow blocker remains,
-    // and NO active working/attention agent remains. A merged PR NEVER hides a workflow blocker!
-    const completed =
-      !needsAttention && summary.counts.working === 0 &&
-      !github?.hasRemainingWorkflowBlocker &&
-      (github ? github.issueState === 'closed' : bucket.completed)
+    const githubSources: { hostId: string; status: GitHubIssueDeliveryStatus }[] = []
+    const sources = new Set(worktrees.filter(w => !w.stale && w.hostId).map(w => w.hostId!))
+    if (workflow && !workflow.stale) sources.add('local')
+    for (const hostId of sources) {
+      const result = input.githubResults?.get(hostId)
+      const repoSnapshot = result?.repos.get(ghRepoKey) ??
+        (hostId === 'local' ? input.githubRepos?.get(ghRepoKey) : null)
+      if (!repoSnapshot && !result) continue
+      const status = reconcileGitHubIssueStatus({
+        issueNumber: bucket.number,
+        repoFullName: bucket.repoFullName,
+        repoSnapshot: repoSnapshot ?? {
+          host: bucket.host, repoFullName: bucket.repoFullName, issues: new Map(), pullRequests: [],
+          errorKind: result?.errorKind ?? 'host-unavailable', syncedAt: 0, stale: false
+        },
+        worktrees: worktrees.filter(w => w.hostId === hostId),
+        workflow, localReadiness, agents: allAgents
+      })
+      if (status) githubSources.push({ hostId, status })
+    }
+    const { github, githubConflict } = selectGitHubEvidence(githubSources, input.now)
 
     let nextAction: NextActionKind = summary.nextAction
     if (workflow?.pause) {
@@ -488,7 +540,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       ? Math.max(summary.lastObservedAt, workflow.lastObservedAt)
       : summary.lastObservedAt
 
-    projectSet.add(bucket.repoFullName)
+    projectSet.add(projectKey(bucket))
 
     issues.push({
       canonicalKey: bucket.canonicalKey,
@@ -503,11 +555,12 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       workflowStage: workflow ? workflow.stage : 'local-preview',
       workflow,
       localReadiness,
-      github,
-      completed,
+      github, githubSources, githubConflict,
+      // classifyIssue sets the delivery flags after source health is known.
+      completed: false,
       primaryActivity: summary.primaryActivity,
-      needsAttention,
-      hasConcurrentWork,
+      needsAttention: false,
+      hasConcurrentWork: false,
       counts: summary.counts,
       nextAction,
       worktrees,
@@ -520,7 +573,6 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     })
   }
 
-  const sortedIssues = sortIssuesAttentionFirst(issues)
   const unassignedWorkspaces = Array.from(unassignedMap.values()).sort((a, b) => {
     const reasonDiff = Number(b.reason === 'ambiguous') - Number(a.reason === 'ambiguous')
     if (reasonDiff !== 0) return reasonDiff
@@ -530,16 +582,14 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     return a.name.localeCompare(b.name)
   })
 
-  const uniqueIssueCount = sortedIssues.length
-  const attentionIssueCount = sortedIssues.filter((i) => !i.completed && i.needsAttention).length
-  const workingIssueCount = sortedIssues.filter(
-    (i) => !i.completed && i.counts.working > 0
-  ).length
-
   const sourceHealth: SourceHealth = {
+    hosts: observeHosts(input, issues, unassignedWorkspaces),
     host: input.hostTruncated ? 'partial' : input.hostStatus,
     cli: input.cliTruncated && input.cliStatus === 'ok' ? 'partial' : input.cliStatus,
     workflowFeed: input.workflowFeedStatus ?? 'disabled',
+    githubHosts: Array.from(input.githubResults ?? [], ([hostId, result]) => ({
+      hostId, status: result.status, errorKind: result.errorKind, queries: result.queriesExecuted
+    })),
     github: input.githubStatus ?? 'disabled',
     hostTruncated: input.hostTruncated,
     cliTruncated: input.cliTruncated,
@@ -557,6 +607,20 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     degradedReason: input.degradedReason
   }
 
+  // The status bar counts the same mutually exclusive buckets as the panel.
+  let attentionIssueCount = 0
+  let workingIssueCount = 0
+  for (const issue of issues) {
+    const status = classifyIssue(issue, sourceHealth, input.now)
+    issue.completed = status.kind === 'completed'
+    issue.needsAttention = status.kind === 'attention'
+    issue.hasConcurrentWork = issue.needsAttention && status.running > 0
+    if (issue.needsAttention) attentionIssueCount++
+    if (status.kind === 'progress') workingIssueCount++
+  }
+  const sortedIssues = sortIssuesAttentionFirst(issues)
+  const uniqueIssueCount = sortedIssues.length
+
   return {
     version: 1,
     generatedAt: input.now,
@@ -573,6 +637,11 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
   }
 }
 
+export function projectKey(issue: Pick<IssueGroup, 'host' | 'repoFullName'>) {
+  const domain = issue.host.toLowerCase()
+  return domain === 'github.com' ? issue.repoFullName : domain + '/' + issue.repoFullName
+}
+
 export function selectVisibleIssues(
   issues: readonly IssueGroup[],
   query: IssueQuery
@@ -584,7 +653,7 @@ export function selectVisibleIssues(
   const matchingSessions = new Map<string, Set<string>>()
 
   const matched = issues.filter((issue) => {
-    if (projectFilter && projectFilter !== 'all' && issue.repoFullName !== projectFilter) {
+    if (projectFilter && projectFilter !== 'all' && projectKey(issue) !== projectFilter) {
       return false
     }
     if (!rawSearch) return true

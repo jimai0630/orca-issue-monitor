@@ -1,4 +1,5 @@
 import { assert, describe, test } from 'orca/testing'
+import { agentStatus, isRemovable } from './agent-display'
 import {
   ActivityTracker,
   mapRawAgentState,
@@ -11,6 +12,120 @@ import {
 } from '../fixtures/discovery-fixtures'
 
 describe('Live activity and attention state machine (Issue #3)', () => {
+  const session = {
+    workspaceId: 'ws', terminalId: 'term', paneKey: 'pane', sessionId: 's',
+    state: 'done' as const, receivedAt: 110
+  }
+  const done = { ...session, mainAgent: { state: 'done' as const, stateStartedAt: 100, outcome: 'success' as const } }
+  const listed = {
+    sessionId: 's', terminalId: 'term', agent: 'codex', title: 'Review', state: 'done' as const, stateStartedAt: 100
+  }
+
+  test('keeps an explicit result only for the same identity and done state across list refreshes', () => {
+    for (const outcome of ['success', 'failure'] as const) {
+      const tracker = new ActivityTracker()
+      const event = { ...done, mainAgent: { ...done.mainAgent, outcome } }
+      tracker.applyEvent({ ...event, mainAgent: { ...event.mainAgent, outcome: undefined } })
+      assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+      assert.equal(tracker.applyEvent(event).applied, true)
+      assert.equal(tracker.applyEvent(event).reason, 'duplicate')
+      tracker.reconcileWorkspaceAgents('ws', [listed], 120, true)
+      const agent = tracker.getAll()[0]
+      assert.equal(agentStatus(agent), outcome === 'success' ? 'completed' : 'failed')
+      assert.equal(agent.activityState, 'idle')
+      assert.equal(agentStatus({ ...agent, stale: true }), 'stale')
+      assert.equal(agentStatus({ ...agent, paneReused: true }), 'stale')
+      assert.equal(agentStatus({ ...agent, stateStartedAt: 101 }), 'idle')
+      tracker.reconcileWorkspaceAgents('ws', [{ ...listed, stateStartedAt: 130 }], 140, true)
+      assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+      assert.equal(tracker.getAll()[0].lastOutcome, null)
+    }
+  })
+
+  test('does not leak previous outcomes through newer activity, late delivery or a bare done event', () => {
+    const tracker = new ActivityTracker()
+    tracker.applyEvent(done)
+    for (const state of ['working', 'blocked', 'waiting'] as const) {
+      tracker.applyEvent({ ...session, state, receivedAt: 210, mainAgent: { state, stateStartedAt: 200 } })
+      assert.equal(agentStatus(tracker.getAll()[0]), state === 'working' ? 'running' : 'waiting')
+      assert.equal(tracker.getAll()[0].lastOutcome, null)
+      assert.equal(tracker.applyEvent({ ...done, receivedAt: 220 }).reason, 'late-event')
+    }
+    tracker.applyEvent({ ...session, receivedAt: 230 })
+    assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+    tracker.applyEvent({ ...done, receivedAt: 250, mainAgent: { ...done.mainAgent, stateStartedAt: 240 } })
+    assert.equal(agentStatus(tracker.getAll()[0]), 'completed')
+    tracker.applyEvent({ ...session, receivedAt: 260 })
+    assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+  })
+
+  test('never interprets missing evidence, cancellation or interruption as a successful turn', () => {
+    for (const outcome of ['unconfirmed', 'superseded', 'cancellation', 'interruption', undefined] as const) {
+      const tracker = new ActivityTracker()
+      tracker.applyEvent(done)
+      tracker.applyEvent({ ...done, receivedAt: 130, mainAgent: { ...done.mainAgent, stateStartedAt: 120, outcome } })
+      tracker.reconcileWorkspaceAgents('ws', [{ ...listed, stateStartedAt: 120 }], 140, true)
+      assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+      if (outcome === 'unconfirmed') assert.equal(tracker.getAll()[0].activityState, 'unknown')
+    }
+    for (const event of [
+      { ...done, sessionId: undefined }, { ...done, terminalId: undefined },
+      { ...done, mainAgent: { ...done.mainAgent, stateStartedAt: 0 } },
+      { ...done, state: 'working' as const }
+    ]) {
+      const tracker = new ActivityTracker()
+      tracker.applyEvent(event)
+      assert.ok(agentStatus(tracker.getAll()[0]) !== 'completed')
+    }
+  })
+
+  test('drops results on identity changes and ignores a prior occupant reporting late', () => {
+    const tracker = new ActivityTracker()
+    tracker.applyEvent(done)
+    tracker.reconcileWorkspaceAgents('ws', [{ ...listed, terminalId: 'new' }], 140, true)
+    assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+    tracker.applyEvent({ ...session, receivedAt: 160, state: 'working', sessionId: 'new' })
+    assert.equal(tracker.applyEvent({ ...done, receivedAt: 170 }).reason, 'late-event')
+    assert.equal(agentStatus(tracker.getAll()[0]), 'running')
+    const restored = new ActivityTracker()
+    restored.restoreFromCache([{ ...tracker.getAll()[0], sessionId: 's', sessionKey: 'session:s',
+      rawState: 'done', activityState: 'idle', stateStartedAt: 100, lastOutcome: 'success', turnEnded: true }])
+    restored.reconcileWorkspaceAgents('ws', [listed], 190, true)
+    assert.equal(agentStatus(restored.getAll()[0]), 'idle')
+  })
+
+  test('a list or event with no usable state time cannot confirm an old success', () => {
+    const tracker = new ActivityTracker()
+    tracker.applyEvent(done)
+    tracker.reconcileWorkspaceAgents('ws', [{ ...listed, stateStartedAt: 0 }], 120, true)
+    assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+    tracker.reconcileWorkspaceAgents('ws', [{ ...listed, stateStartedAt: 130 }], 150, true)
+    assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+    tracker.applyEvent({ ...done, receivedAt: 160, mainAgent: { ...done.mainAgent, stateStartedAt: 155 } })
+    assert.equal(agentStatus(tracker.getAll()[0]), 'completed')
+    tracker.applyEvent({ ...done, receivedAt: 170, mainAgent: { ...done.mainAgent, stateStartedAt: 0 } })
+    assert.equal(agentStatus(tracker.getAll()[0]), 'idle')
+    tracker.applyEvent({ ...session, receivedAt: 180, state: 'working' })
+    for (const stateStartedAt of [0, 180]) {
+      tracker.reconcileWorkspaceAgents('ws', [{ ...listed, stateStartedAt }], 190, true)
+      assert.equal(agentStatus(tracker.getAll()[0]), 'running')
+    }
+  })
+
+  test('restart cannot promote cached results or make an unconfirmed turn removable', () => {
+    for (const outcome of ['success', 'failure', 'unconfirmed'] as const) {
+      const prior = new ActivityTracker()
+      prior.applyEvent({ ...done, mainAgent: { ...done.mainAgent, outcome } })
+      const tracker = new ActivityTracker()
+      tracker.restoreFromCache(prior.getAll())
+      assert.equal(agentStatus(tracker.getAll()[0]), 'stale')
+      tracker.reconcileWorkspaceAgents('ws', [listed], 150, true)
+      const current = tracker.getAll()[0]
+      assert.equal(agentStatus(current), 'idle')
+      if (outcome === 'unconfirmed') assert.equal(isRemovable(current), false)
+    }
+  })
+
   test('distinguishes blocked, waiting, working, idle, and unknown; finished turn is never complete', () => {
     assert.deepEqual(mapRawAgentState('blocked'), { activityState: 'blocked', turnEnded: false })
     assert.deepEqual(mapRawAgentState('waiting'), { activityState: 'waiting', turnEnded: false })
@@ -234,6 +349,7 @@ test('only a proven continuation of the same anonymous turn can acquire a sessio
     tracker.applyEvent({ workspaceId: 'w', terminalId: 't', sessionId: 'A', receivedAt: 130,
       paneKey: 'p', state: 'working', mainAgent: { state: 'working', stateStartedAt: start } })
     assert.equal(tracker.getAll().length, start === 100 ? 1 : 2)
+    assert.equal(tracker.getAll()[0].sessionId, 'A')
     assert.equal(tracker.getAll()[0].agentKind, start === 100 ? 'codex' : null)
   }
 })

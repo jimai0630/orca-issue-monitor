@@ -145,6 +145,24 @@ export function agentMenuSnapshot(): MonitorSnapshot {
   }
 }
 
+export function turnResultsSnapshot(): MonitorSnapshot {
+  const snap = agentMenuSnapshot()
+  const issue = snap.issues[0]
+  const workspaceId = issue.agents[0].workspaceId!
+  const tracker = new ActivityTracker()
+  for (const outcome of ['success', 'failure'] as const) {
+    const terminalId = 'term-' + outcome
+    tracker.applyEvent({
+      workspaceId, sessionId: outcome, terminalId, paneKey: terminalId,
+      title: outcome === 'success' ? 'Tests' : 'Build',
+      state: 'done', receivedAt: SYNTHETIC_BASE_TIME,
+      mainAgent: { state: 'done', outcome, stateStartedAt: SYNTHETIC_BASE_TIME - 100 }
+    })
+  }
+  issue.agents.push(...tracker.getAll().map(a => ({ ...a, agentKind: 'codex' })))
+  return snap
+}
+
 export function workflowDeliverySnapshot(): MonitorSnapshot {
   const betaReady = {
     ...WORKFLOW_FIXTURE_FINALIZATION,
@@ -183,7 +201,7 @@ export function workflowDeliverySnapshot(): MonitorSnapshot {
       host: 'github.com',
       repoFullName: 'acme/beta',
       syncedAt: SYNTHETIC_BASE_TIME,
-      issues: new Map(),
+      issues: new Map([[42, { number: 42, state: 'OPEN', stateReason: null, title: null, url: null }]]),
       pullRequests: [{
         number: 107,
         title: 'Fix incremental sync',
@@ -198,5 +216,55 @@ export function workflowDeliverySnapshot(): MonitorSnapshot {
       stale: false,
       errorKind: null
     }]])
+  })
+}
+
+export function mergeSnapshot(): MonitorSnapshot {
+  const head = 'a'.repeat(40)
+  return buildSnapshot({}, {
+    githubStatus: 'ok',
+    lastGitHubSyncAt: SYNTHETIC_BASE_TIME,
+    githubRepos: new Map([['github.com::acme/beta', {
+      host: 'github.com', repoFullName: 'acme/beta', syncedAt: SYNTHETIC_BASE_TIME,
+      issues: new Map([[42, { number: 42, state: 'OPEN', stateReason: null, title: null, url: null }]]),
+      pullRequests: [{
+        number: 108, title: 'Sync cursor', url: 'https://github.com/acme/beta/pull/108',
+        state: 'OPEN', isDraft: false, headRepoFullName: 'acme/beta', headBranch: 'fix/issue-42-sync',
+        closingIssueNumbers: [42], headRefOid: head, checksOid: head,
+        mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', reviewDecision: 'APPROVED',
+        checks: [{ name: 'build', status: 'passing' }], rollupState: 'SUCCESS'
+      }],
+      stale: false, errorKind: null
+    }]])
+  })
+}
+
+export const labId = 'runtime:lab'
+const localId = 'repo-beta::/synthetic/wt/beta-42'
+export const labWorkspace = {
+  ...SYNTHETIC_HOST_WORKSPACES.find(w => w.id === localId)!, hostId: labId, id: 'lab-beta'
+}
+export const labTree = {
+  ...SYNTHETIC_CLI_WORKTREES.find(w => w.id === localId)!, hostId: labId, id: labWorkspace.id, identity: null
+}
+
+// Same path, name and overlapping session identity, different execution hosts.
+export function multiHostSnapshot(now = SYNTHETIC_BASE_TIME): MonitorSnapshot {
+  const local = buildSnapshot()
+  const agentsByWorkspace = new Map(local.issues.flatMap(i => i.worktrees.map(w => [w.workspaceId, w.agents] as const)))
+  const idle = { ...agentsByWorkspace.get(localId)![0], workspaceId: labWorkspace.id, title: 'Lab review' }
+  const old = [1, 2].map(n => ({
+    ...idle, sessionKey: 'session:old-' + n, sessionId: 'old-' + n, title: 'Archive ' + n,
+    terminalId: null, live: false, stale: true, paneReused: n === 2
+  }))
+  agentsByWorkspace.set(labWorkspace.id, [idle, ...old, {
+    ...idle, title: 'Remote approval', sessionKey: 'session:approval', sessionId: 'approval',
+    terminalId: 'lab-approval', activityState: 'waiting', rawState: 'waiting', turnEnded: false
+  }])
+  return buildSnapshot({}, {
+    now, agentsByWorkspace,
+    hostWorkspaces: [...SYNTHETIC_HOST_WORKSPACES, labWorkspace],
+    cliWorktrees: [...SYNTHETIC_CLI_WORKTREES, labTree],
+    cliHosts: [{ id: labId, name: 'Lab' }]
   })
 }
