@@ -6,7 +6,10 @@ import {
   agentMenuSnapshot,
   buildSnapshot,
   completedSnapshot,
+  mergeSnapshot,
+  multiHostSnapshot,
   runningPartialSnapshot,
+  turnResultsSnapshot,
   workflowDeliverySnapshot
 } from './fixtures/panel-fixtures'
 
@@ -34,6 +37,12 @@ const degradedSnapshot = buildSnapshot({
 })
 
 export default defineCheck({
+  multiHost: {
+    theme: 'dark', requests: { 'issues.snapshot': () => multiHostSnapshot() }
+  },
+  readyToMerge: {
+    theme: 'light', requests: { 'issues.snapshot': mergeSnapshot }
+  },
   // Exercises the real worker end-to-end with CLI discovery disabled (Host API fallback mode)
   workerFallbackEmpty: {
     settings: { enableCliDiscovery: false },
@@ -80,6 +89,11 @@ export default defineCheck({
         }
       }
     }
+  },
+  turnResults: {
+    theme: 'light',
+    settings: { enableCliDiscovery: false },
+    requests: { 'issues.snapshot': () => ({ ...turnResultsSnapshot(), agentArtwork: artworkKeys }) }
   },
   agentTypes: {
     theme: 'dark',

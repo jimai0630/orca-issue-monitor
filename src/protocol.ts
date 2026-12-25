@@ -172,6 +172,9 @@ export interface NormalizedPrRef {
 }
 
 export interface AgentRecord {
+  // A host-qualified read-only record is never an action target.
+  remoteHostId?: string
+  pairedSessionKnown?: boolean
   sessionKey: string
   sessionId: string | null
   workspaceId: string | null
@@ -184,6 +187,8 @@ export interface AgentRecord {
   rawState: 'working' | 'blocked' | 'waiting' | 'done' | 'unknown'
   turnEnded: boolean
   lastOutcome: string | null
+  // Only explicit, identified done events can stamp a result. Older caches have no stamp.
+  outcomeStartedAt?: number | null
   stateStartedAt: number | null
   lastObservedAt: number
   live: boolean
@@ -193,6 +198,7 @@ export interface AgentRecord {
 }
 
 export interface WorktreeSummary {
+  observedAt?: number
   workspaceId: string
   kind: 'worktree' | 'folder'
   name: string
@@ -240,6 +246,8 @@ export type GitHubCiState = 'passing' | 'pending' | 'failing' | 'none' | 'unknow
 export type GitHubMatchConfidence = 'explicit-link' | 'exact-head-branch' | 'ambiguous'
 
 export type GitHubErrorKind =
+  | 'host-unavailable'
+  | 'not-found'
   | 'credentials-unavailable'
   | 'permission-denied'
   | 'rate-limited'
@@ -253,6 +261,7 @@ export type GitHubDeliveryPhase =
   | 'waiting-checks'
   | 'checks-failing'
   | 'awaiting-merge'
+  | 'open-unverified'
   | 'closed-without-merge'
   | 'merged-with-blocker'
   | 'merged-open-issue'
@@ -267,14 +276,25 @@ export interface GitHubPrSummary {
   url: string
   state: GitHubPrState
   ciState: GitHubCiState
+  headSha?: string | null
+  mergeGate?: 'ready' | 'conflict' | 'changes-requested' | 'unverified'
   headRepoFullName: string | null
   headBranch: string | null
   matchConfidence: GitHubMatchConfidence
+  // Issue-scoped GitHub link, distinct from a PR attached to a shared worktree.
+  linkedByGitHub?: boolean
+  registeredOnWorktree?: boolean
+  reviewDecision?: string | null
+  mergeable?: string
+  mergeStateStatus?: string
+  checksMatchHead?: boolean
   failedChecks: string[]
   pendingChecks: string[]
 }
 
 export interface GitHubIssueDeliveryStatus {
+  linksIncomplete?: boolean
+  candidateErrors?: { number: number; kind: GitHubErrorKind }[]
   issueState: GitHubIssueState
   issueClosedReason: string | null
   matchedPrs: GitHubPrSummary[]
@@ -301,6 +321,8 @@ export interface IssueGroup {
   workflow: IssueWorkflowProgress | null
   localReadiness: LocalPrReadiness
   github: GitHubIssueDeliveryStatus | null
+  githubSources?: { hostId: string; status: GitHubIssueDeliveryStatus }[]
+  githubConflict?: boolean
   completed: boolean
   primaryActivity: ActivityState
   needsAttention: boolean
@@ -314,6 +336,8 @@ export interface IssueGroup {
 }
 
 export interface SourceHealth {
+  githubHosts?: { hostId: string; status: SourceStatus; errorKind: GitHubErrorKind | null; queries: number }[]
+  hosts?: HostObservation[]
   host: SourceStatus
   cli: SourceStatus
   workflowFeed: SourceStatus
@@ -321,6 +345,7 @@ export interface SourceHealth {
   hostTruncated: boolean
   cliTruncated: boolean
   omittedHosts: string[]
+  verifiedLocalWorkspaces?: string[]
   lastHostSyncAt: number | null
   lastCliSyncAt: number | null
   lastWorkflowSyncAt: number | null
@@ -331,6 +356,18 @@ export interface SourceHealth {
   workflowDegradedReason: string | null
   githubErrorKind: GitHubErrorKind | null
   degradedReason: string | null
+}
+
+export interface HostObservation {
+  id: string
+  name: string | null
+  state: 'local' | 'visible' | 'omitted' | 'truncated' | 'unknown' | 'paired' | 'partial' | 'unavailable'
+  folderAgents?: number
+  unmatchedAgents?: number
+  agentCoverageMissing?: boolean
+  observedAt: number | null
+  worktrees: number
+  agents: number
 }
 
 export interface MonitorSettingsSnapshot {
@@ -366,6 +403,11 @@ export interface AgentActionRequest {
 
 export type AgentActionResult =
   | 'located' | 'removed' | 'changed' | 'incomplete' | 'unavailable'
+
+// Only the worker retains the original record. The panel can return a receipt
+// for its last single removal, never supply session data to restore.
+export type AgentActionReply = AgentActionResult | { status: 'removed'; undoId: string }
+export type UndoRemovalResult = 'restored' | 'expired' | 'changed' | 'incomplete' | 'unavailable'
 
 export interface NavigationDestination {
   kind: 'terminal' | 'workspace'
@@ -414,18 +456,33 @@ export type NavigateResult =
       fallbackWorkspaceName: string | null
     }
 
+export type SessionComparison = 'match' | 'mismatch' | 'unverified'
+export interface SessionCandidate {
+  issueKey: string
+  hostId: string
+  sessionKey: string
+  observedAt: number
+  candidate: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'issues.snapshot': {
       input: { force?: boolean; locale?: string } | undefined
       output: MonitorSnapshot
     }
+    'issues.githubSync': {
+      input: { enabled: boolean; scope: 'all-monitored-issues' }
+      output: boolean
+    }
     'issues.refresh': {
       input: { reason?: string; locale?: string } | undefined
       output: MonitorSnapshot
     }
+    'issues.compareSession': { input: SessionCandidate; output: SessionComparison }
     'issues.navigate': { input: NavigateRequest; output: NavigateResult }
-    'issues.agentAction': { input: AgentActionRequest; output: AgentActionResult }
+    'issues.agentAction': { input: AgentActionRequest; output: AgentActionReply }
+    'issues.undoRemoval': { input: { undoId: string }; output: UndoRemovalResult }
   }
   interface PluginPanelEvents {
     'issues.updated': MonitorSnapshot

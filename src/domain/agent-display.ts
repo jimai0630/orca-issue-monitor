@@ -1,3 +1,4 @@
+import { localTarget } from './hosts'
 import type { AgentRecord, IssueGroup, MonitorSnapshot } from '../protocol'
 
 const agentNames = new Map([
@@ -39,11 +40,23 @@ export function isEndedTurn(agent: AgentRecord): boolean {
     Number.isFinite(agent.stateStartedAt) && (agent.stateStartedAt ?? 0) > 0
 }
 
+// Presentation only. Issue grouping and action eligibility use the underlying activity.
+export function agentStatus(agent: AgentRecord) {
+  if (isStale(agent)) return 'stale'
+  if (agent.activityState === 'waiting' || agent.activityState === 'blocked') return 'waiting'
+  if (agent.activityState === 'working') return 'running'
+  if (isEndedTurn(agent) && hasLiveIdentity(agent) && agent.outcomeStartedAt === agent.stateStartedAt) {
+    if (agent.lastOutcome === 'success') return 'completed'
+    if (agent.lastOutcome === 'failure') return 'failed'
+  }
+  return 'idle'
+}
+
 export function agentTarget(agent: AgentRecord) {
   const revision = JSON.stringify([
     agent.workspaceId, agent.sessionId, agent.terminalId, agent.paneKey,
     agent.rawState, agent.activityState, agent.stateStartedAt, agent.lastObservedAt,
-    agent.live, agent.stale, agent.paneReused, agent.turnEnded
+    agent.live, agent.stale, agent.paneReused, agent.turnEnded, agent.lastOutcome, agent.outcomeStartedAt
   ])
   return { sessionKey: agent.sessionKey, revision }
 }
@@ -65,8 +78,12 @@ export function compactAgentName(agent: AgentRecord, issue?: IssueGroup): string
     .replace(/^[\s·:|/—–-]+|[\s·:|/—–-]+$/g, '').replace(/\s+/g, ' ')
 }
 
-export function agentMatchesSearch(agent: AgentRecord, issue: IssueGroup, query: string): boolean {
-  if (!query) return false
+export function agentMatchesSearch(agent: AgentRecord, issue: IssueGroup | undefined, query: string): boolean {
+  if (!query || /^(?:#|pr\s*#?\s*)\d+$/i.test(query)) return false
+  if (query === 'is:stale') return isStale(agent)
+  if (query === 'is:waiting') {
+    return !isStale(agent) && (agent.activityState === 'waiting' || agent.activityState === 'blocked')
+  }
   return [agent.agentKind, providerName(agent), agent.title, agent.taskTitle, compactAgentName(agent, issue)]
     .some((field) => field?.toLowerCase().includes(query))
 }
@@ -81,16 +98,20 @@ export function hasCompleteHost(snapshot: MonitorSnapshot): boolean {
 }
 
 export function isRemovable(agent: AgentRecord): boolean {
-  if (!agent.workspaceId || agent.detached || agent.sessionKey.startsWith('ws-status:')) return false
+  if (agent.remoteHostId || !agent.workspaceId || agent.detached || agent.sessionKey.startsWith('ws-status:')) return false
   if (!isStale(agent)) return isEndedTurn(agent) && hasLiveIdentity(agent)
   // A confirmed pane replacement identifies the old local record even when
   // the host has already discarded its terminal handle.
   return !agent.live && (!!agent.sessionId?.trim() || agent.paneReused)
 }
 
-export function canCleanRecords(snapshot: MonitorSnapshot): boolean {
+export function canCleanRecords(snapshot: MonitorSnapshot, issue: IssueGroup, targets: readonly AgentRecord[]): boolean {
   const health = snapshot.sourceHealth
-  return hasCompleteHost(snapshot) &&
-    (health.cli === 'ok' || health.cli === 'disabled') &&
-    !health.cliTruncated && health.omittedHosts.length === 0
+  if (!hasCompleteHost(snapshot) || health.cliTruncated || !targets.length ||
+      !targets.every(a => localTarget(issue, a))) return false
+  if (health.cli === 'ok' || health.cli === 'disabled') return health.omittedHosts.length === 0
+  return health.cli === 'partial' && health.omittedHosts.length > 0 &&
+    !health.omittedHosts.includes('local') && targets.every(a =>
+      !!a.workspaceId && health.verifiedLocalWorkspaces?.includes(a.workspaceId) &&
+      issue.worktrees.some(w => w.workspaceId === a.workspaceId && w.hostId === 'local' && !w.stale))
 }
