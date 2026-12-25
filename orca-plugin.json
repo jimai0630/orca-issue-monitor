@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "issue-monitor",
   "name": "Issue Monitor",
-  "version": "0.1.0",
-  "description": "Track GitHub issues across Orca worktrees and live AI agents, spot agents waiting for input, and jump back safely.",
+  "version": "0.4.0",
+  "description": "Track GitHub issues across Orca worktrees and live AI agents, spot agents waiting for input, monitor optional workflow stages and PR readiness, and jump back safely.",
   "license": "MIT",
   "repository": "https://github.com/jimai0630/orca-issue-monitor",
   "homepage": "https://github.com/jimai0630/orca-issue-monitor",
@@ -76,6 +76,36 @@
         "description": "Keep unlinked or ambiguous workspaces expanded in the sidebar.",
         "type": "boolean",
         "default": false
+      },
+      {
+        "key": "enableWorkflowFeed",
+        "title": "Read Local Workflow Progress Feed (Opt-In)",
+        "description": "Optionally read versioned (v1) workflow stages, review rounds, and pending decisions from a user-selected local file or folder. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "workflowFeedPath",
+        "title": "Local Workflow Feed Path",
+        "description": "Absolute path to a bounded local workflow feed (.jsonl, .ndjson, .json file, or flat directory). Symlinks and path traversal are rejected.",
+        "type": "string",
+        "default": "",
+        "placeholder": "/path/to/workflow-feed.jsonl"
+      },
+      {
+        "key": "enableGitHubSync",
+        "title": "Reconcile GitHub Issue, PR & CI Status (Opt-In, Read-Only)",
+        "description": "Optionally query GitHub read-only via your local `gh` CLI to reconcile issue state, PR state, and CI checks with local progress. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "ghPath",
+        "title": "GitHub CLI Executable Path",
+        "description": "Optional path to the local `gh` executable when it is not on PATH.",
+        "type": "string",
+        "default": "",
+        "placeholder": "gh"
       }
     ]
   },
