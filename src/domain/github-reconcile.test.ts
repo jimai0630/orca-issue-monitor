@@ -291,3 +291,32 @@ describe('GitHub issue, PR and CI status reconciliation (Issue #10)', () => {
     assert.equal(mergedWithBlocker?.deliveryPhase, 'merged-with-blocker')
   })
 })
+
+test('only current, clean, mergeable PRs with verified head checks can enter the merge queue', () => {
+  const head = 'a'.repeat(40)
+  function evaluate(overrides: Partial<RawGitHubPr>) {
+    const pr: RawGitHubPr = {
+      number: 55, title: 'Example', url: 'https://github.com/acme/alpha/pull/55',
+      state: 'OPEN', isDraft: false, headRepoFullName: 'acme/alpha', headBranch: 'feat/issue-42-api',
+      closingIssueNumbers: [42], headRefOid: head, checksOid: head, reviewDecision: 'APPROVED',
+      mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', rollupState: 'SUCCESS',
+      checks: [{ name: 'build', status: 'passing' }], ...overrides
+    }
+    return reconcileGitHubIssueStatus({
+      issueNumber: 42, repoFullName: 'acme/alpha',
+      repoSnapshot: makeRepoSnapshot([{ number: 42, state: 'OPEN' }], [pr]),
+      worktrees: [makeWorktree()], workflow: null, localReadiness: EMPTY_READINESS, agents: []
+    })!.primaryPr!
+  }
+  assert.equal(evaluate({}).mergeGate, 'ready')
+  assert.equal(evaluate({ closingIssueNumbers: [] }).mergeGate, 'unverified')
+  for (const partial of [{ reviewDecision: undefined }, { reviewDecision: null }, { mergeable: 'UNKNOWN' },
+    { checksOid: 'b'.repeat(40) }, { rollupState: undefined }, { mergeStateStatus: 'BLOCKED' },
+    { isDraft: true }, { reviewDecision: 'REVIEW_REQUIRED' }]) {
+    assert.equal(evaluate(partial).mergeGate, 'unverified')
+  }
+  assert.equal(evaluate({ rollupState: 'FAILURE' }).ciState, 'failing')
+  assert.equal(evaluate({ rollupState: 'PENDING' }).ciState, 'pending')
+  assert.equal(evaluate({ mergeStateStatus: 'DIRTY' }).mergeGate, 'conflict')
+  assert.equal(evaluate({ reviewDecision: 'CHANGES_REQUESTED' }).mergeGate, 'changes-requested')
+})

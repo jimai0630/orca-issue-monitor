@@ -1,7 +1,8 @@
-// Orca Issue Monitor sidebar panel (v0.1.0, buildless TSX components).
+// Orca Issue Monitor sidebar panel (buildless TSX components).
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Card,
@@ -22,52 +23,58 @@ import {
   set,
   Skeleton,
   Stack,
+  Switch,
   Text,
-  type PanelContext
+  update,
+  type PanelContext,
+  type Tone
 } from 'orca'
-import { selectVisibleIssues } from './domain/grouping'
+import { byHost, hostKey, unknownHost } from './domain/hosts'
+import { hostLabel, hostPicker } from './host-view'
+import { dataDetails, dataIndicator, syncSettings } from './data-status'
+import { classifyIssue, GITHUB_FRESH_MS, type IssueStatus } from './domain/issue-status'
+import { agentMatchesSearch, agentStatus, isStale, providerName } from './domain/agent-display'
+import {
+  createRemovalNotice, dismissAgentSelection, reconcileAgentSelection, renderAgentIdentity, renderAgentRows, renderAgentStatus
+} from './agent-rows'
+import { pageOf, resetPages } from './pagination'
+import { projectKey, selectVisibleIssues } from './domain/grouping'
 import { getMessages, resolveLocale, type Messages } from './i18n'
 import type {
-  ActivityState,
   GitHubDeliveryPhase,
   IssueGroup,
   LanguageSetting,
-  LocalPrReadinessState,
   MonitorSnapshot,
   NavigateRequest,
   NavigateResult,
   NavigationDestination,
   SourceStatus,
-  WorkflowPauseKind
+  WorkflowPauseKind,
+  WorkflowStage
 } from './protocol'
 
-type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+const statusTabs = ['all', 'attention', 'progress', 'merge', 'completed'] as const
+type StatusTab = typeof statusTabs[number] | 'start'
 
 const snapshotAtom = atom<MonitorSnapshot | null>(null)
 const refreshingAtom = atom<boolean>(false)
 const loadErrorAtom = atom<string | null>(null)
 const searchAtom = atom<string>('')
+const onlyMatchesAtom = atom(false)
 const projectFilterAtom = atom('issueMonitor.projectFilter', 'all', { persist: 'plugin' })
+const hostFilterAtom = atom<string>('all')
+const statusFilterAtom = atom<StatusTab>('all')
+const querySectionAtom = atom<'snapshot' | 'filters' | 'settings' | null>(null)
+const syncErrorAtom = atom(false)
+// Search can reveal a deeply nested session without changing the person's
+// normal repository, card, completed or stale-group expansion choices.
+const disclosureAtom = atom<Record<string, boolean>>({})
+const searchDisclosureAtom = atom<Record<string, boolean>>({})
 const languageOverrideAtom = atom<LanguageSetting | null>('issueMonitor.languageOverride', null, {
   persist: 'plugin'
 })
 const navChoiceAtom = atom<NavigationDestination[] | null>(null)
 const navStaleAtom = atom<Extract<NavigateResult, { status: 'stale' }> | null>(null)
-
-function activityTone(state: ActivityState): Tone {
-  switch (state) {
-    case 'blocked':
-      return 'danger'
-    case 'waiting':
-      return 'warning'
-    case 'working':
-      return 'accent'
-    case 'unknown':
-      return 'warning'
-    case 'idle':
-      return 'neutral'
-  }
-}
 
 function sourceTone(status: SourceStatus): Tone {
   switch (status) {
@@ -83,23 +90,228 @@ function sourceTone(status: SourceStatus): Tone {
   }
 }
 
-function overallSourceStatus(snap: MonitorSnapshot): SourceStatus {
-  const { host, cli, workflowFeed, github } = snap.sourceHealth
-  if (host === 'unavailable') return 'unavailable'
-  if (host === 'partial' || cli === 'partial' || workflowFeed === 'partial' || github === 'partial') {
-    return 'partial'
+// Disclose concurrent problems together, e.g. omitted hosts and stale CI.
+function sourceNotices(snap: MonitorSnapshot, m: Messages) {
+  const health = snap.sourceHealth
+  const { host, cli, workflowFeed, github } = health
+  const notices: Array<{ status: SourceStatus; title: string; body: string }> = []
+  if (host === 'unavailable' || host === 'stale') {
+    notices.push({ status: host, title: m.degradedHostTitle, body: m.degradedHostBody })
   }
-  if (cli === 'unavailable' || workflowFeed === 'unavailable' || github === 'unavailable') {
-    return 'unavailable'
+  if (cli === 'unavailable' || cli === 'stale') {
+    notices.push({ status: cli, title: m.degradedCliTitle, body: m.degradedCliBody })
   }
-  if (host === 'stale' || cli === 'stale' || workflowFeed === 'stale' || github === 'stale') {
-    return 'stale'
+  if (
+    host === 'partial' || cli === 'partial' ||
+    health.hostTruncated || health.cliTruncated || health.omittedHosts.length > 0
+  ) {
+    const body = [
+      health.omittedHosts.length ? m.agent.omitted(health.omittedHosts.length) : '',
+      health.hostTruncated || health.cliTruncated ? m.agent.truncated : '',
+      m.degradedPartialBody
+    ].filter(Boolean).join(' ')
+    notices.push({ status: 'partial', title: m.degradedPartialTitle, body })
   }
-  if (cli === 'disabled') return 'disabled'
-  return 'ok'
+  if (workflowFeed !== 'disabled' && workflowFeed !== 'ok') {
+    notices.push({
+      status: workflowFeed,
+      title: m.degradedWorkflowTitle,
+      body: m.degradedWorkflowBody(health.workflowDegradedReason, health.workflowUnsupportedVersions)
+    })
+  }
+  if (github !== 'disabled' && github !== 'ok' && !health.githubHosts?.some(s => s.errorKind)) {
+    notices.push({
+      status: github,
+      title: m.degradedGitHubTitle,
+      body: m.degradedGitHubBody(health.githubErrorKind)
+    })
+  }
+  if (cli === 'disabled') {
+    notices.push({ status: cli, title: m.degradedCliDisabledTitle, body: m.degradedCliDisabledBody })
+  }
+  return notices
+}
+
+function issueAccent(status: IssueStatus): Tone | undefined {
+  switch (status.kind) {
+    case 'attention': return 'warning'
+    case 'progress': return 'accent'
+    case 'merge': return 'success'
+    case 'start': case 'completed': case 'unknown': return undefined
+  }
+}
+
+function setSearch(value: string): void {
+  if (value.trim().toLowerCase() !== read(searchAtom).trim().toLowerCase()) {
+    resetPages()
+    set(searchDisclosureAtom, {})
+    dismissAgentSelection()
+  }
+  if (!value.trim()) set(onlyMatchesAtom, false)
+  set(searchAtom, value)
+}
+
+function changeScope(project: string, host: string) {
+  dismissAgentSelection()
+  resetPages()
+  set(navChoiceAtom, null)
+  set(navStaleAtom, null)
+  if (project !== read(projectFilterAtom)) set(projectFilterAtom, project)
+  set(hostFilterAtom, host)
+}
+
+function changeStatus(status: StatusTab) {
+  dismissAgentSelection()
+  resetPages()
+  set(statusFilterAtom, status)
+}
+
+function onlyMatchingSessions() {
+  return read(onlyMatchesAtom) || /^is:(waiting|stale)$/i.test(read(searchAtom).trim())
+}
+
+function disclosure(key: string, initial: boolean) {
+  const target = read(searchAtom).trim() ? searchDisclosureAtom : disclosureAtom
+  const open = read(target)[key] ?? initial
+  const onChange = (next: boolean) => {
+    dismissAgentSelection()
+    update(target, (values) => ({ ...values, [key]: next }))
+  }
+  return { open, onChange, toggle: () => onChange(!open) }
+}
+
+function workflowStepIndex(stage: WorkflowStage): number {
+  switch (stage) {
+    case 'analysis':
+      return 1
+    case 'plan-decision':
+      return 2
+    case 'development':
+      return 3
+    case 'review-decision':
+    case 'review':
+    case 'rework':
+      return 4
+    case 'finalization':
+      return 5
+  }
+}
+
+function stepperSegmentTone(
+  idx: number,
+  currentStep: number,
+  warn: boolean,
+  ready: boolean
+): Tone | null {
+  if (ready && idx <= currentStep) return 'success'
+  if (idx < currentStep) return 'accent'
+  if (idx === currentStep) return warn ? 'warning' : 'accent'
+  return null
+}
+
+function pauseTone(kind: Exclude<WorkflowPauseKind, 'none'>): Tone {
+  switch (kind) {
+    case 'workflow-blockage':
+      return 'danger'
+    case 'decision':
+    case 'uncertain-handoff':
+    case 'agent-prompt':
+      return 'warning'
+  }
+}
+
+function deliveryTone(phase: GitHubDeliveryPhase): Tone {
+  switch (phase) {
+    case 'released':
+    case 'awaiting-merge':
+      return 'success'
+    case 'checks-failing':
+    case 'merged-with-blocker':
+      return 'danger'
+    case 'waiting-checks':
+    case 'ambiguous-pr':
+    case 'closed-without-merge':
+    case 'unavailable':
+      return 'warning'
+    case 'draft-pr':
+    case 'merged-open-issue':
+      return 'accent'
+    default:
+      return 'neutral'
+  }
+}
+
+function buildProjectOptions(
+  projects: readonly string[],
+  m: Messages
+): Array<{ value: string; label: string }> {
+  const shortCounts = new Map<string, number>()
+  for (const full of projects) {
+    const short = full.includes('/') ? full.slice(full.lastIndexOf('/') + 1) : full
+    shortCounts.set(short, (shortCounts.get(short) ?? 0) + 1)
+  }
+
+  return [
+    {
+      value: 'all',
+      label: projects.length > 0 ? m.allProjectsWithCount(projects.length) : m.allProjects
+    },
+    ...projects.map((full) => {
+      const short = full.includes('/') ? full.slice(full.lastIndexOf('/') + 1) : full
+      return {
+        value: full,
+        label: (shortCounts.get(short) ?? 0) === 1 ? short : full
+      }
+    })
+  ]
+}
+
+function renderRepositoryGroups(
+  issues: readonly IssueGroup[],
+  statuses: ReadonlyMap<string, IssueStatus>,
+  m: Messages,
+  matches: Map<string, Set<string>>,
+  removalNotice: ReturnType<typeof createRemovalNotice>
+) {
+  const section = issues[0]?.completed ? 'completed' : 'active'
+  const batch = pageOf(section, issues, 86, m, dismissAgentSelection, issue =>
+    4 + Math.min(72, issue.agents.length) + Math.min(16, issue.worktrees.length) + (issue.workflow ? 14 : 0))
+  const groups = new Map<string, IssueGroup[]>()
+  const totals = new Map<string, number>()
+  for (const issue of issues) totals.set(projectKey(issue), (totals.get(projectKey(issue)) ?? 0) + 1)
+  for (const issue of batch.items) {
+    const group = groups.get(projectKey(issue))
+    if (group) group.push(issue)
+    else groups.set(projectKey(issue), [issue])
+  }
+
+  const cards = Array.from(groups, ([repo, items]) => {
+    // The completed section can contain the same repository as the active list.
+    const key = items[0].completed ? `completed:${repo}` : repo
+    const repoView = disclosure('repo:' + key, true)
+    return (
+      <Stack key={key} gap="xs">
+        <List label={repo}>
+          <ListItem key={`repo:${key}`} icon={repoView.open ? 'collapse' : 'expand'} onPress={repoView.toggle}>
+            <Row justify="between" align="center" gap="xs">
+              <Text size="xs" weight="medium" truncate>{repo}</Text>
+              <Text size="xs" muted>{totals.get(repo)}</Text>
+            </Row>
+          </ListItem>
+        </List>
+        {repoView.open ? (
+          <Stack gap="xs">
+            {items.map((issue) => renderIssueCard(issue, statuses.get(issue.canonicalKey)!, matches.get(issue.canonicalKey), m, removalNotice))}
+          </Stack>
+        ) : null}
+      </Stack>
+    )
+  })
+  return <Stack gap="sm">{cards}{batch.controls}</Stack>
 }
 
 async function fetchSnapshot(force = false, localeOverride?: string): Promise<void> {
+  if (force) dismissAgentSelection()
   set(refreshingAtom, true)
   set(loadErrorAtom, null)
   const effectiveLocale = localeOverride ?? read(languageOverrideAtom) ?? env.locale
@@ -113,9 +325,23 @@ async function fetchSnapshot(force = false, localeOverride?: string): Promise<vo
           force: false,
           locale: effectiveLocale === 'auto' ? env.locale : effectiveLocale
         })
+    reconcileAgentSelection(next)
     set(snapshotAtom, next)
   } catch (err) {
     set(loadErrorAtom, err instanceof Error ? err.message : String(err))
+  } finally {
+    set(refreshingAtom, false)
+  }
+}
+
+async function changeGitHubSync(enabled: boolean) {
+  set(refreshingAtom, true)
+  set(syncErrorAtom, false)
+  try {
+    const saved = await plugin.request('issues.githubSync', { enabled, scope: 'all-monitored-issues' })
+    if (!saved) set(syncErrorAtom, true)
+  } catch {
+    set(syncErrorAtom, true)
   } finally {
     set(refreshingAtom, false)
   }
@@ -159,6 +385,7 @@ function toggleLocale(current: 'en' | 'zh-CN'): void {
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('issues.updated', (next) => {
+      reconcileAgentSelection(next)
       set(snapshotAtom, next)
       set(loadErrorAtom, null)
     })
@@ -166,107 +393,183 @@ export function setup(ctx: PanelContext): void {
   void fetchSnapshot(false)
 }
 
-function renderDegradedCallout(snap: MonitorSnapshot, m: Messages) {
-  const { host, cli, hostTruncated, cliTruncated, omittedHosts } = snap.sourceHealth
-  if (host === 'unavailable') {
-    return (
-      <Callout tone="danger" icon="error" title={m.degradedHostTitle}>
-        <Text size="xs">{m.degradedHostBody}</Text>
-      </Callout>
-    )
-  }
-  if (cli === 'unavailable') {
-    return (
-      <Callout tone="warning" icon="warning" title={m.degradedCliTitle}>
-        <Text size="xs">{m.degradedCliBody}</Text>
-      </Callout>
-    )
-  }
-  if (cli === 'disabled') {
-    return (
-      <Callout tone="neutral" icon="info" title={m.degradedCliDisabledTitle}>
-        <Text size="xs">{m.degradedCliDisabledBody}</Text>
-      </Callout>
-    )
-  }
-  if (hostTruncated || cliTruncated || omittedHosts.length > 0 || host === 'partial' || cli === 'partial') {
-    return (
-      <Callout tone="warning" icon="warning" title={m.degradedPartialTitle}>
-        <Text size="xs">{m.degradedPartialBody}</Text>
-      </Callout>
-    )
-  }
-  const { workflowFeed, workflowDegradedReason, workflowUnsupportedVersions, github, githubErrorKind } =
-    snap.sourceHealth
-  if (workflowFeed === 'stale' || workflowFeed === 'unavailable' || workflowFeed === 'partial') {
-    return (
-      <Callout tone="warning" icon="warning" title={m.degradedWorkflowTitle}>
-        <Text size="xs">
-          {m.degradedWorkflowBody(workflowDegradedReason, workflowUnsupportedVersions)}
-        </Text>
-      </Callout>
-    )
-  }
-  if (github === 'stale' || github === 'unavailable' || github === 'partial') {
-    return (
-      <Callout tone="warning" icon="warning" title={m.degradedGitHubTitle}>
-        <Text size="xs">{m.degradedGitHubBody(githubErrorKind)}</Text>
-      </Callout>
-    )
-  }
-  return null
+function renderProgress(issue: IssueGroup, status: IssueStatus, m: Messages) {
+  const { localReadiness } = issue
+  const wf = status.workflowCurrent ? issue.workflow : null
+  const github = status.githubCurrent ? issue.github : null
+  if (!wf && !github?.primaryPr) return null
+
+  const pr = github?.primaryPr
+  const ready = !!wf && localReadiness.state === 'ready'
+  const invalid = !!wf && localReadiness.state === 'invalidated'
+  const step = wf ? workflowStepIndex(wf.stage) : 0
+  const warn = status.kind === 'attention' || invalid
+  const stage = wf && [
+    m.stageNames[wf.stage],
+    m.revisionBadge(wf.revision),
+    wf.reviewRounds > 0 ? m.reviewRoundsBadge(wf.reviewRounds) : null
+  ].filter(Boolean).join(' · ')
+  const prSummary = pr && [
+    pr.registeredOnWorktree && !pr.linkedByGitHub && m.prSource.registered,
+    `PR #${pr.number}`,
+    pr.state !== 'open' && m.prStateNames[pr.state],
+    m.ciStateNames[pr.ciState]
+  ].filter(Boolean).join(' · ')
+
+  return (
+    <Row align="center" gap="xs" wrap>
+      {wf ? (
+        <Box direction="row" align="center" gap="xs" grow minWidth={0}>
+          <Box columns={5} gap="xs" width={64} shrink={false}>
+            {[1, 2, 3, 4, 5].map((idx) => {
+              const segment = stepperSegmentTone(idx, step, warn, status.kind === 'merge')
+              return (
+                <Box
+                  key={idx}
+                  height={4}
+                  radius="full"
+                  background={segment ?? 'muted'}
+                  border={segment ?? true}
+                />
+              )
+            })}
+          </Box>
+          <Text size="xs" muted>{stage}</Text>
+        </Box>
+      ) : null}
+      {ready || invalid ? (
+        <Badge tone={ready ? 'neutral' : 'danger'}>{m.readinessStates[localReadiness.state]}</Badge>
+      ) : null}
+      {github && pr ? (
+        <Badge tone={github.deliveryPhase === 'awaiting-merge' && status.kind !== 'merge'
+          ? 'neutral' : deliveryTone(github.deliveryPhase)}>
+          {prSummary ?? m.deliveryPhases[github.deliveryPhase]}
+        </Badge>
+      ) : null}
+      {github && github.matchedPrs.length > 1 ? (
+        <Text size="xs" muted>{m.multiplePrsSummary(github.matchedPrs.length)}</Text>
+      ) : null}
+    </Row>
+  )
 }
 
-function pauseTone(kind: Exclude<WorkflowPauseKind, 'none'>): Tone {
-  switch (kind) {
-    case 'workflow-blockage':
-      return 'danger'
-    case 'decision':
-    case 'uncertain-handoff':
-    case 'agent-prompt':
-      return 'warning'
-  }
+function renderHostGroups(issue: IssueGroup, ids: string[], matches: Set<string> | undefined,
+  snap: MonitorSnapshot, m: Messages) {
+  const hosts = snap.sourceHealth.hosts ?? []
+  const groups = ids.flatMap(id => {
+    const group = byHost(issue, id)
+    if (!group) return []
+    const hits = matches && new Set(group.agents.filter(a => matches.has(a.sessionKey)).map(a => a.sessionKey))
+    if (onlyMatchingSessions() && !hits?.size) return []
+    return [{ id, group, hits }]
+  }).sort((a, b) => Number(!!b.hits?.size) - Number(!!a.hits?.size) ||
+    Number(b.group.agents.some(x => agentStatus(x) === 'waiting')) -
+    Number(a.group.agents.some(x => agentStatus(x) === 'waiting')))
+  const page = pageOf('hosts:' + issue.canonicalKey, groups, 3, m, dismissAgentSelection)
+  return (
+    <Stack gap="xs">
+      {page.items.map(({ id, group, hits }) => {
+        const host = hosts.find(h => h.id === id)
+        const remote = id !== 'local'
+        const gh = group.github
+        const current = gh && classifyIssue(group, snap.sourceHealth, snap.generatedAt).githubCurrent
+        const key = remote ? hostKey(id, issue.canonicalKey) : issue.canonicalKey
+        const staleView = disclosure('stale:' + key,
+          group.agents.some(a => isStale(a) && hits?.has(a.sessionKey)))
+        return (
+          <Stack key={key} gap="xs">
+            <Separator />
+            <Row gap="xs" wrap align="center">
+              <Text size="xs" weight="semibold">{hostLabel(id, hosts, m)}</Text>
+              <Box grow minWidth={0}>
+                <Text size="xs" muted truncate>
+                  {group.worktrees.length === 1 ? group.worktrees[0].name :
+                    m.compactWorktreeAgentSummary(group.worktrees.length, group.agents.length)}
+                </Text>
+              </Box>
+              {ids.length > 1 && group.worktrees.length === 1 ? (
+                <Text size="xs" muted>{m.host.agents(group.agents.length)}</Text>
+              ) : null}
+              {remote ? <Badge>{m.host.readOnly}</Badge> : null}
+            </Row>
+            {ids.length > 1 && gh ? (
+              <Text size="xs" muted>{current ? m.githubIssue(gh.issueState === 'closed')
+                : gh.syncedAt ? m.issueReasons.staleGitHub : m.issueReasons.githubUnavailable}</Text>
+            ) : null}
+            {current && gh ? gh.matchedPrs.map(pr => (
+              <Text key={'pr:' + pr.number} size="xs" muted>
+                {[pr.linkedByGitHub && m.prSource.linked, pr.registeredOnWorktree && m.prSource.registered,
+                  'PR #' + pr.number, m.prStateNames[pr.state], m.ciStateNames[pr.ciState],
+                  pr.mergeGate === 'conflict' && m.issueReasons.conflict,
+                  pr.reviewDecision === 'APPROVED' ? m.prSource.approved :
+                    pr.reviewDecision === 'CHANGES_REQUESTED' ? m.issueReasons.changes :
+                    pr.reviewDecision === 'REVIEW_REQUIRED' ? m.prSource.review :
+                    pr.state === 'open' && m.prSource.none].filter(Boolean).join(' · ')}
+              </Text>
+            )) : null}
+            {current && gh ? gh.candidateErrors?.map(failure => (
+              <Text key={'error:' + failure.number} size="xs" tone="warning">
+                {m.prSource.registered + ' PR #' + failure.number + ' · ' + m.degradedGitHubBody(failure.kind)}
+              </Text>
+            )) : null}
+            {remote || group.stale ? (
+              <Row gap="xs" wrap>
+                <Text size="xs" muted>{m.host.state[host?.state ?? 'unknown']}</Text>
+                {host?.observedAt ? <Text size="xs" muted>{m.host.lastSeen} · <RelativeTime at={host.observedAt} format="short" /></Text> : null}
+              </Row>
+            ) : null}
+            {renderAgentRows(group, snap, m, runNavigate, () => fetchSnapshot(true), {
+              matches: hits, onlyMatches: onlyMatchingSessions(), staleView, refreshing: read(refreshingAtom),
+              remote: remote ? id : undefined
+            })}
+          </Stack>
+        )
+      })}
+      {page.controls}
+    </Stack>
+  )
 }
 
-function readinessTone(state: LocalPrReadinessState): Tone {
-  switch (state) {
-    case 'ready':
-      return 'success'
-    case 'invalidated':
-      return 'danger'
-    case 'not-ready':
-      return 'warning'
-    case 'not-applicable':
-      return 'neutral'
-  }
-}
-
-function deliveryTone(phase: GitHubDeliveryPhase): Tone {
-  switch (phase) {
-    case 'released':
-    case 'awaiting-merge':
-      return 'success'
-    case 'checks-failing':
-    case 'merged-with-blocker':
-      return 'danger'
-    case 'waiting-checks':
-    case 'ambiguous-pr':
-    case 'closed-without-merge':
-    case 'unavailable':
-      return 'warning'
-    case 'draft-pr':
-    case 'merged-open-issue':
-      return 'accent'
-    default:
-      return 'neutral'
-  }
-}
-
-function renderIssueCard(issue: IssueGroup, m: Messages) {
-  const displayTitle = issue.title ?? `${issue.repoFullName}#${issue.number}`
+function renderIssueCard(
+  issue: IssueGroup, status: IssueStatus, matches: Set<string> | undefined, m: Messages,
+  removalNotice: ReturnType<typeof createRemovalNotice>
+) {
+  const cat = status.kind
+  const card = disclosure('card:' + issue.canonicalKey, !!matches?.size || cat === 'attention' ||
+    (cat === 'progress' && status.reason !== 'checks'))
+  const expanded = card.open
+  const staleCount = issue.agents.filter(isStale).length
+  const summary = staleCount
+    ? m.agent.counts(issue.worktrees.length, issue.agents.length - staleCount, staleCount)
+    : m.compactWorktreeAgentSummary(issue.worktrees.length, issue.agents.length)
+  const snap = read(snapshotAtom)!
+  const hosts = snap.sourceHealth.hosts ?? []
+  const hostIds = [...new Set(issue.worktrees.map(w => w.hostId ?? unknownHost))]
+  const canJump = issue.worktrees.some(w => w.hostId === 'local' && !w.stale)
+  const displayTitle = issue.title?.trim() ?? ''
+  const issueLabel = `${projectKey(issue)}#${issue.number}`
+  // Orca limits label props to 1 KiB. The title itself remains searchable in full.
+  const titleHint = Array.from(`${issueLabel} ${displayTitle}`).slice(0, 245).join('')
   const wf = issue.workflow
-  const pause = wf?.pause ?? null
+  const history = disclosure('history:' + issue.canonicalKey, false)
+  const historyPage = expanded && history.open && wf
+    ? pageOf('events:' + issue.canonicalKey, [
+        ...wf.activeEvents.map(event => ({ kind: 'active' as const, event })),
+        ...wf.supersededRuns.map(run => ({ kind: 'run' as const, run })),
+        ...wf.supersededEvents.map(event => ({ kind: 'past' as const, event }))
+      ], 10, m, dismissAgentSelection)
+    : null
+  const pause = status.workflowCurrent ? wf?.pause : null
+  const github = status.githubCurrent ? issue.github : null
+  const linkedNumbers = issue.localReadiness.existingPrNumbers.filter(n =>
+    !github?.matchedPrs.some(p => p.number === n) && !github?.candidateErrors?.some(e => e.number === n))
+  const delivery = github?.deliveryPhase === 'awaiting-merge' && cat !== 'merge'
+    ? 'open-unverified' : github?.deliveryPhase
+  const accentBarTone = issueAccent(status)
+  const compact = !accentBarTone && !expanded
 
+  const canJumpToPause = canJump && (!pause?.conversationTarget?.workspaceId ||
+    issue.worktrees.some(w => w.hostId === 'local' && !w.stale && w.workspaceId === pause.conversationTarget?.workspaceId))
   const jumpToPauseConversation = () => {
     const target = pause?.conversationTarget
     if (target && (target.workspaceId || target.sessionId || target.terminalId)) {
@@ -281,103 +584,136 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
     void runNavigate({ issueKey: issue.canonicalKey })
   }
 
+  const waiting = issue.agents.find(a => agentStatus(a) === 'waiting')
+  const reason = cat !== 'completed' && pause?.label || m.issueReasons[status.reason]
+  const actor = !pause && waiting && (status.reason === 'prompt' || status.reason === 'blocked')
+    ? [waiting.remoteHostId && hostLabel(waiting.remoteHostId, hosts, m), providerName(waiting)].filter(Boolean).join(' · ') : ''
+  const dataNotice = cat === 'unknown' && ['disabled', 'staleGitHub', 'staleWorkflow', 'staleLink', 'local'].includes(status.reason)
+  const stateBadge = dataNotice ? null : <Badge tone={cat === 'unknown' ? 'warning' : accentBarTone ?? 'neutral'}>{m.issueStates[cat]}</Badge>
+
   return (
-    <Card key={issue.canonicalKey}>
-      <Stack gap="xs">
-        <Row justify="between" align="center" gap="xs" wrap>
-          <Text weight="semibold" size="sm" truncate>
-            {`${issue.repoFullName}#${issue.number}`}
-          </Text>
-          <Row gap="xs" align="center" wrap>
-            <Badge tone={activityTone(issue.primaryActivity)}>
-              {`${m.activityLabel}: ${m.activityNames[issue.primaryActivity]}`}
-            </Badge>
-            {issue.stale ? <Badge tone="warning">{m.staleBadge}</Badge> : null}
+    <Box
+      key={issue.canonicalKey}
+      direction="row"
+      border={cat === 'progress' ? true : accentBarTone ?? true}
+      background={cat === 'attention' ? 'warning' : accentBarTone ? 'card' : 'none'}
+      radius="md"
+      align="stretch"
+    >
+      {accentBarTone ? (
+        <Box
+          width={3}
+          background={accentBarTone}
+          border={accentBarTone}
+          shrink={false}
+        />
+      ) : null}
+
+      <Box grow paddingX="sm" paddingY={compact ? 'xs' : 'sm'} gap="xs" minWidth={0}>
+        <Row justify="between" align={compact ? 'center' : 'start'} gap="xs">
+          <Box grow minWidth={0}>
+            <List label={issueLabel}>
+              <ListItem key={`title:${issue.canonicalKey}`} onPress={card.toggle}>
+                {/* Text only supports single-line truncation. Keep two lines visible and allow scrolling. */}
+                <Box maxHeight={40} scroll="y" minWidth={0}>
+                  <Text
+                    size="sm"
+                    weight="medium"
+                  >
+                    <Text size="xs" weight="semibold" tone={accentBarTone} muted={!accentBarTone}>
+                      {`#${issue.number} `}
+                    </Text>
+                    {displayTitle}
+                  </Text>
+                </Box>
+              </ListItem>
+            </List>
+          </Box>
+          {canJump ? <Box shrink={false}>
+            <IconButton
+              icon="open-external"
+              size="xs"
+              variant="outline"
+              tone={accentBarTone ?? 'neutral'}
+              label={`${m.jumpAction} ${issueLabel}`}
+              tooltip={`${m.jumpAction} · ${titleHint}`}
+              onPress={() => runNavigate({ issueKey: issue.canonicalKey })}
+            />
+          </Box> : null}
+        </Row>
+
+          <Row align="center" gap="xs">
+            {stateBadge}
+            <Box grow minWidth={0}>
+              <Text size="xs" muted={cat !== 'attention'} truncate={!expanded}>
+                {actor ? actor + ' · ' : ''}{reason}
+              </Text>
+            </Box>
           </Row>
-        </Row>
+        {cat !== 'unknown' || expanded ? renderProgress(issue, status, m) : null}
 
-        <Text size="sm" truncate>
-          {displayTitle}
-        </Text>
-
-        <Row gap="xs" align="center" wrap>
-          <Badge tone={wf ? 'accent' : 'neutral'}>
-            {`${m.stageLabel}: ${m.stageNames[issue.workflowStage]}`}
-          </Badge>
-          {wf ? <Badge tone="neutral">{m.revisionBadge(wf.revision)}</Badge> : null}
-          {wf && wf.reviewRounds > 0 ? (
-            <Badge tone="neutral">{m.reviewRoundsBadge(wf.reviewRounds)}</Badge>
-          ) : null}
-          {issue.localReadiness.state !== 'not-applicable' ? (
-            <Badge tone={readinessTone(issue.localReadiness.state)}>
-              {`${m.readinessLabel}: ${m.readinessStates[issue.localReadiness.state]}`}
-            </Badge>
-          ) : null}
-          {issue.github ? (
-            <Badge tone={deliveryTone(issue.github.deliveryPhase)}>
-              {`${m.deliveryLabel}: ${m.deliveryPhases[issue.github.deliveryPhase]}`}
-            </Badge>
-          ) : null}
-          <Text size="xs" muted>
-            {`${m.worktreeCount(issue.worktrees.length)} · ${m.agentCount(issue.agents.length)}`}
+        {expanded && cat !== 'unknown' && issue.github && !status.githubCurrent ? (
+          <Text size="xs" muted>{issue.github.syncedAt ? m.issueReasons.staleGitHub :
+            issue.github.errorKind === 'not-found' ? m.issueReasons.githubNotFound : m.issueReasons.githubUnavailable}</Text>
+        ) : null}
+        {expanded && github?.primaryPr && delivery ? (
+          <Text size="xs" muted>{`${m.deliveryLabel}: ${m.deliveryPhases[delivery]}`}</Text>
+        ) : null}
+        {expanded && (github?.syncedAt || (status.workflowCurrent && wf)) ? (
+          <Row gap="xs" wrap>
+            {github?.syncedAt ? <Text size="xs" muted>{m.githubIssue(github.issueState === 'closed')} · <RelativeTime at={github.syncedAt} format="short" /></Text> : null}
+            {status.workflowCurrent && wf ? (
+              <Text size="xs" muted>{m.workflowSource} · <RelativeTime at={wf.lastObservedAt} format="short" /></Text>
+            ) : null}
+          </Row>
+        ) : null}
+        {github?.deliveryPhase === 'merged-with-blocker' ? (
+          <Text size="xs" tone="danger">
+            {m.mergedBlockerWarning}
           </Text>
-          {issue.hasConcurrentWork ? (
-            <Badge tone="accent">{m.concurrentWorkHint(issue.counts.working)}</Badge>
-          ) : null}
-        </Row>
-
-        {issue.github ? (
-          <Stack gap="none">
-            {issue.github.primaryPr ? (
-              <Text size="xs" muted>
-                {`PR #${issue.github.primaryPr.number} (${m.prStateNames[issue.github.primaryPr.state]} · ${m.ciStateNames[issue.github.primaryPr.ciState]})${issue.github.matchedPrs.length > 1 ? ` · ${m.multiplePrsSummary(issue.github.matchedPrs.length)}` : ''}`}
-              </Text>
-            ) : null}
-            {issue.github.deliveryPhase === 'merged-with-blocker' ? (
-              <Text size="xs" tone="danger">
-                {m.mergedBlockerWarning}
-              </Text>
-            ) : null}
-            {issue.github.ambiguousPrs.length > 0 ? (
-              <Text size="xs" tone="warning">
-                {m.ambiguousPrHint(issue.github.ambiguousPrs.map((p) => p.number))}
-              </Text>
-            ) : null}
-          </Stack>
         ) : null}
 
-        {issue.localReadiness.state !== 'not-applicable' &&
-        (issue.localReadiness.reasons.length > 0 ||
-          issue.localReadiness.unverifiedChecks.length > 0 ||
-          issue.localReadiness.existingPrNumbers.length > 0) ? (
-          <Stack gap="none">
-            {issue.localReadiness.reasons.length > 0 ? (
-              <Text size="xs" muted>
-                {issue.localReadiness.reasons
-                  .map((r) => m.readinessReasons[r])
-                  .join(' · ')}
-              </Text>
-            ) : null}
-            {issue.localReadiness.unverifiedChecks.length > 0 ? (
-              <Text size="xs" tone="warning">
-                {m.unverifiedChecksLabel(issue.localReadiness.unverifiedChecks)}
-              </Text>
-            ) : null}
-            {issue.localReadiness.existingPrNumbers.length > 0 ? (
-              <Text size="xs" muted>
-                {m.existingPrDistinctNote(issue.localReadiness.existingPrNumbers)}
-              </Text>
-            ) : null}
-          </Stack>
+        {expanded && github && github.ambiguousPrs.length > 0 ? (
+          <Text size="xs" tone="warning">
+            {m.ambiguousPrHint(github.ambiguousPrs.map((p) => p.number))}
+          </Text>
         ) : null}
 
-        {wf?.lastMeaningfulUpdate ? (
+        {(expanded || cat !== 'unknown') && status.workflowCurrent && issue.localReadiness.state !== 'not-applicable' &&
+        issue.localReadiness.unverifiedChecks.length > 0 ? (
+          <Text size="xs" tone="warning">
+            {m.unverifiedChecksLabel(issue.localReadiness.unverifiedChecks)}
+          </Text>
+        ) : null}
+
+        {expanded && status.workflowCurrent &&
+        issue.localReadiness.state !== 'not-applicable' &&
+        issue.localReadiness.reasons.length > 0 ? (
+          <Collapsible
+            title={`${m.readinessLabel} · ${m.readinessStates[issue.localReadiness.state]}`}
+            defaultOpen={false}
+          >
+            <Stack gap="xs">
+              {issue.localReadiness.reasons.map((reason) => (
+                <Text key={reason} size="xs" muted>{m.readinessReasons[reason]}</Text>
+              ))}
+            </Stack>
+          </Collapsible>
+        ) : null}
+
+        {expanded && linkedNumbers.length > 0 ? (
+          <Text size="xs" muted>
+            {m.existingPrDistinctNote(linkedNumbers)}
+          </Text>
+        ) : null}
+
+        {expanded && status.workflowCurrent && wf?.lastMeaningfulUpdate && !pause ? (
           <Text size="xs" muted>
             {wf.lastMeaningfulUpdate}
           </Text>
         ) : null}
 
-        {pause ? (
+        {expanded && pause ? (
           <Callout
             tone={pauseTone(pause.kind)}
             icon={pause.kind === 'workflow-blockage' ? 'error' : 'warning'}
@@ -393,119 +729,90 @@ function renderIssueCard(issue: IssueGroup, m: Messages) {
               <Text size="xs" muted>
                 {m.noPanelApprovalHint}
               </Text>
-              <Row gap="xs" wrap>
+              {canJumpToPause ? <Row gap="xs" wrap>
                 <Button
                   size="xs"
                   variant="outline"
                   tone={pauseTone(pause.kind)}
-                  icon="next"
+                  icon="open-external"
                   onPress={jumpToPauseConversation}
                 >
                   {m.jumpConversationAction}
                 </Button>
-              </Row>
+              </Row> : null}
             </Stack>
           </Callout>
         ) : null}
 
-        <Text size="xs">
-          {`${m.nextActionLabel}: ${m.nextActions[issue.nextAction]}`}
-        </Text>
-
         <Row justify="between" align="center" gap="xs" wrap>
+          <Row align="center" gap="xs" wrap>
+            <Button
+              size="xs"
+              variant="ghost"
+              tooltip={wf ? m.stepperTooltip : titleHint}
+              icon={expanded ? 'collapse' : 'expand'}
+              onPress={card.toggle}
+            >
+              {summary}
+            </Button>
+            {hostIds.length > 1 ? <Badge>{m.host.counts(hostIds.length)}</Badge> : null}
+            {cat === 'progress' && status.running > 0 ? (
+              <Badge tone="accent">{m.runningCount(status.running)}</Badge>
+            ) : null}
+            {cat === 'attention' && status.running > 0 ? (
+              <Badge tone="accent">{m.concurrentWorkHint(status.running)}</Badge>
+            ) : null}
+            {issue.stale || (!!issue.github?.syncedAt && !status.githubCurrent) || (wf && !status.workflowCurrent) ? (
+              <Badge tone="warning">{m.staleBadge}</Badge>
+            ) : null}
+          </Row>
           <Text size="xs" muted>
-            {m.lastObserved} <RelativeTime at={issue.lastObservedAt} />
+            <RelativeTime at={issue.lastObservedAt} format="short" />
           </Text>
-          <Button
-            size="xs"
-            variant={issue.needsAttention ? 'solid' : 'outline'}
-            tone={issue.needsAttention ? 'warning' : 'neutral'}
-            icon="next"
-            onPress={() => void runNavigate({ issueKey: issue.canonicalKey })}
-          >
-            {m.jumpAction}
-          </Button>
         </Row>
 
-        {wf && (wf.activeEvents.length > 0 || wf.supersededEvents.length > 0) ? (
+        {!expanded && read(hostFilterAtom) === 'all' && (hostIds.length > 1 || (hostIds.length && !hostIds.includes('local'))) ? (
+          <Text size="xs" muted truncate>{hostIds.map(id => hostLabel(id, hosts, m)).join(' · ')}</Text>
+        ) : null}
+        {removalNotice(issue.canonicalKey)}
+        {expanded ? renderHostGroups(issue, hostIds, matches, snap, m) : null}
+
+        {expanded && wf && (wf.activeEvents.length > 0 || wf.supersededEvents.length > 0) ? (
           <Collapsible
             title={m.stageHistoryTitle(wf.activeEvents.length, wf.supersededEvents.length)}
-            defaultOpen={false}
+            open={history.open} onChange={history.onChange}
           >
-            <Stack gap="xs">
-              <Text size="xs" weight="medium">
-                {m.activeRunHeading(wf.activeRunLabel ?? wf.activeRunId)}
-              </Text>
-              {wf.activeEvents.map((ev) => (
-                <Row key={ev.eventId} justify="between" align="center" gap="xs" wrap>
-                  <Text size="xs">
-                    {`${m.stageNames[ev.stage]} · ${m.revisionBadge(ev.revision)}${ev.summary ? ` — ${ev.summary}` : ''}`}
-                  </Text>
-                  <Text size="xs" muted>
-                    <RelativeTime at={ev.observedAt} format="short" />
-                  </Text>
-                </Row>
-              ))}
-
-              {wf.supersededRuns.length > 0 ? (
-                <Stack gap="xs">
-                  <Separator />
-                  {wf.supersededRuns.map((run) => (
-                    <Row key={run.runId} justify="between" align="center" gap="xs" wrap>
-                      <Text size="xs" muted>
-                        {m.supersededRunHeading(run.label ?? run.runId, run.supersededByRunId)}
-                      </Text>
-                      <Badge tone="neutral">{m.supersededBadge}</Badge>
-                    </Row>
-                  ))}
-                  {wf.supersededEvents.map((ev) => (
+            {historyPage ? (
+              <Stack gap="xs">
+                <Text size="xs" weight="medium">{m.activeRunHeading(wf.activeRunLabel ?? wf.activeRunId)}</Text>
+                {historyPage.items.map(item => {
+                  if (item.kind === 'run') {
+                    const { run } = item
+                    return (
+                      <Row key={'run:' + run.runId} justify="between" align="center" gap="xs" wrap>
+                        <Text size="xs" muted>{m.supersededRunHeading(run.label ?? run.runId, run.supersededByRunId)}</Text>
+                        <Badge tone="neutral">{m.supersededBadge}</Badge>
+                      </Row>
+                    )
+                  }
+                  const ev = item.event
+                  const prefix = item.kind === 'past' ? `[${m.supersededBadge}] ` : ''
+                  return (
                     <Row key={ev.eventId} justify="between" align="center" gap="xs" wrap>
-                      <Text size="xs" muted>
-                        {`[${m.supersededBadge}] ${m.stageNames[ev.stage]} · ${m.revisionBadge(ev.revision)}${ev.summary ? ` — ${ev.summary}` : ''}`}
+                      <Text size="xs" muted={item.kind === 'past'}>
+                        {`${prefix}${m.stageNames[ev.stage]} · ${m.revisionBadge(ev.revision)}${ev.summary ? ' — ' + ev.summary : ''}`}
                       </Text>
-                      <Text size="xs" muted>
-                        <RelativeTime at={ev.observedAt} format="short" />
-                      </Text>
+                      <Text size="xs" muted><RelativeTime at={ev.observedAt} format="short" /></Text>
                     </Row>
-                  ))}
-                </Stack>
-              ) : null}
-            </Stack>
+                  )
+                })}
+                {historyPage.controls}
+              </Stack>
+            ) : null}
           </Collapsible>
         ) : null}
-
-        {issue.agents.length > 0 ? (
-          <List label={`${issue.repoFullName}#${issue.number}`}>
-            {issue.agents.map((agent) => {
-              const title = agent.title || agent.agentKind || agent.sessionKey
-              const statusSuffix = [
-                m.activityNames[agent.activityState],
-                agent.paneReused ? m.paneReusedBadge : null,
-                agent.stale ? m.staleBadge : null
-              ]
-                .filter(Boolean)
-                .join(' · ')
-              return (
-                <ListItem
-                  key={agent.sessionKey}
-                  title={title}
-                  description={statusSuffix}
-                  icon="agent"
-                  disabled={!agent.workspaceId}
-                  onPress={() =>
-                    void runNavigate({
-                      workspaceId: agent.workspaceId,
-                      terminalId: agent.terminalId,
-                      sessionId: agent.sessionId
-                    })
-                  }
-                />
-              )
-            })}
-          </List>
-        ) : null}
-      </Stack>
-    </Card>
+      </Box>
+    </Box>
   )
 }
 
@@ -518,6 +825,12 @@ export default function IssueMonitorPanel() {
   const loadError = read(loadErrorAtom)
   const search = read(searchAtom)
   const projectFilter = read(projectFilterAtom)
+  const statusFilter = read(statusFilterAtom)
+  const hostId = read(hostFilterAtom)
+  const section = read(querySectionAtom)
+  const sourceNoticeOpen = section === 'snapshot'
+  const settingsOpen = section === 'settings'
+  const filtersOpen = section === 'filters'
   const langOverride = read(languageOverrideAtom)
   const navChoices = read(navChoiceAtom)
   const navStale = read(navStaleAtom)
@@ -527,28 +840,123 @@ export default function IssueMonitorPanel() {
   const locale = resolveLocale(effectiveLanguageSetting, env.locale)
   const m = getMessages(locale)
 
-  const projectOptions = [
-    { value: 'all', label: m.allProjects },
-    ...(snap?.projects ?? []).map((repo) => ({ value: repo, label: repo }))
-  ]
-  const safeProjectValue = projectOptions.some((o) => o.value === projectFilter)
-    ? projectFilter
-    : 'all'
+  const hosts = [...(snap?.sourceHealth.hosts ?? [])]
+  if (hostId !== 'all' && !hosts.some(h => h.id === hostId)) {
+    hosts.push({ id: hostId, name: null, state: 'unknown', observedAt: null, worktrees: 0, agents: 0 })
+  }
+  const selected = hosts.find(h => h.id === hostId)
+  const originals = new Map(snap?.issues.map(i => [i.canonicalKey, i]))
+  const hostIssues = (snap?.issues ?? []).flatMap(issue => {
+    const group = byHost(issue, hostId)
+    return group ? [group] : []
+  })
+  const projects = new Set(hostIssues.map(projectKey))
+  // Keep a chosen project visible even if the next host has no matching work.
+  if (hostId !== 'all' && projectFilter !== 'all' && snap?.issues.some(i => projectKey(i) === projectFilter)) {
+    projects.add(projectFilter)
+  }
+  const projectOptions = buildProjectOptions([...projects].sort(), m)
+  const activeProject = projectOptions.find(o => o.value !== 'all' && o.value === projectFilter)
+  const safeProjectValue = activeProject?.value ?? 'all'
 
+  // A worktree or an Agent can span several issues. Filter by canonical issue,
+  // never by the number of rows in a card. Search does not change tab counts.
+  const statuses = new Map<string, IssueStatus>()
+  const tabCounts = { all: 0, start: 0, attention: 0, progress: 0, merge: 0, completed: 0, unknown: 0 }
+  const coverage = { fresh: 0, expired: 0, unavailable: 0, checkedAt: 0 }
+  const scoped: IssueGroup[] = []
+  if (snap) for (const issue of hostIssues) {
+    if (safeProjectValue !== 'all' && projectKey(issue) !== safeProjectValue) continue
+    if (statuses.has(issue.canonicalKey)) continue
+    // Delivery belongs to the canonical issue. Narrowing the host may hide
+    // a blocker or active work, but must not promote the same GitHub issue.
+    const original = originals.get(issue.canonicalKey)!
+    const evidence = snap.settings.enableGitHubSync ? { ...original, github: issue.github } : issue
+    const status = classifyIssue(evidence, snap.sourceHealth, snap.generatedAt)
+    const checkedAt = issue.github?.syncedAt
+    // A different project's recent check must not reset this scope's clock.
+    if (checkedAt && checkedAt <= snap.generatedAt && issue.github?.issueState !== 'unknown') {
+      coverage.checkedAt = Math.max(coverage.checkedAt, checkedAt)
+    }
+    if (status.githubCurrent) coverage.fresh++
+    else if (checkedAt && (issue.github?.stale || snap.generatedAt - checkedAt >= GITHUB_FRESH_MS)) coverage.expired++
+    else coverage.unavailable++
+    statuses.set(issue.canonicalKey, status)
+    tabCounts.all++
+    tabCounts[status.kind]++
+    const completed = status.kind === 'completed'
+    scoped.push(issue.completed === completed ? issue : { ...issue, completed })
+  }
   const filtered = snap
-    ? selectVisibleIssues(snap.issues, { project: safeProjectValue, search })
-    : { active: [], completed: [], totalMatching: 0 }
+    ? selectVisibleIssues(scoped, { project: safeProjectValue, search })
+    : { active: [], completed: [], matchingSessions: new Map<string, Set<string>>(), totalMatching: 0 }
+
+  const query = search.trim().toLowerCase()
+  const onlyMatches = onlyMatchingSessions()
+  if (onlyMatches) {
+    const hasHits = (i: IssueGroup) => filtered.matchingSessions.has(i.canonicalKey)
+    filtered.active = filtered.active.filter(hasHits)
+    filtered.completed = filtered.completed.filter(hasHits)
+  }
+  const outsideProject = safeProjectValue === 'all' && statusFilter === 'all'
+  const unassigned = (snap?.unassignedWorkspaces ?? []).flatMap(ws => {
+    if (!outsideProject || (hostId !== 'all' && hostId !== (ws.hostId ?? unknownHost))) return []
+    if (!query) return [ws]
+    const agents = ws.agents.filter(a => agentMatchesSearch(a, undefined, query))
+    return agents.length ? [{ ...ws, agents }] : []
+  })
+  const detached = (snap?.detachedAgents ?? []).filter(a =>
+    outsideProject && hostId === 'all' && (!query || agentMatchesSearch(a, undefined, query)))
+  const hasOtherHits = query && (unassigned.length || detached.length)
+  const unassignedView = disclosure('unassigned', !!query || !!snap?.settings.showUnassignedByDefault)
+  const detachedView = disclosure('detached', !!query)
+  const unassignedPage = pageOf('unassigned', unassigned, 8, m, dismissAgentSelection)
+  const detachedPage = pageOf('detached', detached, 12, m, dismissAgentSelection)
+  const destinations = pageOf('destinations', navChoices ?? [], 12, m, dismissAgentSelection)
+  const completedView = disclosure('completed',
+    (filtered.active.length === 0 && filtered.completed.length > 0) ||
+    filtered.completed.some((issue) => filtered.matchingSessions.has(issue.canonicalKey)))
+
+  const priority = { attention: 0, merge: 1, progress: 2, start: 3, unknown: 4, completed: 5 }
+  const kind = (issue: IssueGroup) => statuses.get(issue.canonicalKey)!.kind
+  const visibleActive = statusFilter === 'all'
+    ? filtered.active.sort((a, b) => priority[kind(a)] - priority[kind(b)])
+    : filtered.active.filter(i => kind(i) === statusFilter)
+
+  const removalNotice = hostId === 'all' || hostId === 'local'
+    ? createRemovalNotice(m, read(refreshingAtom)) : () => null
+  const groups = (issues: IssueGroup[]) => snap && !snap.loading && issues.length
+    ? renderRepositoryGroups(issues, statuses, m, filtered.matchingSessions, removalNotice) : null
+  const completedOnly = statusFilter === 'completed'
+  const showCompletedSection = statusFilter === 'all' && filtered.completed.length > 0
+  const completedGroups = completedOnly || (showCompletedSection && completedView.open)
+    ? groups(filtered.completed) : null
+  const activeGroups = groups(visibleActive)
+  const dataScope = { snap, hosts, selected, coverage, unknown: tabCounts.unknown, restricted: !!selected || !!activeProject, m }
+  const changeHost = (id: string) => changeScope(projectFilter, id)
+  const startOnly = statusFilter === 'start'
+  const filterChips = []
+  if (activeProject) filterChips.push({
+    key: 'project', label: activeProject.label,
+    remove: m.removeFilter(m.projectFilterLabel, safeProjectValue), clear: () => changeScope('all', hostId)
+  })
+  if (selected) filterChips.push({
+    key: 'host', label: hostLabel(selected.id, hosts, m),
+    remove: m.removeFilter(m.host.filter, hostLabel(selected.id, hosts, m)), clear: () => changeHost('all')
+  })
+  if (startOnly) filterChips.push({
+    key: 'start', label: m.statusFilterLabels.start + (tabCounts.start ? ' ' + tabCounts.start : ''),
+    remove: m.removeFilter(m.queryFilters, m.issueStates.start), clear: () => changeStatus('all')
+  })
 
   return (
     <Stack gap="sm">
-      <Row justify="between" align="center" gap="xs" wrap>
+      <Row justify="between" align="center" gap="xs">
         <Heading level={2}>{m.panelTitle}</Heading>
         <Row gap="xs" align="center">
-          <Button
-            size="xs"
-            variant="ghost"
-            onPress={() => toggleLocale(locale)}
-          >
+          {dataIndicator(dataScope, refreshing, !!loadError, sourceNoticeOpen || settingsOpen,
+            () => set(querySectionAtom, sourceNoticeOpen || settingsOpen ? null : 'snapshot'))}
+          <Button size="xs" variant="ghost" onPress={() => toggleLocale(locale)}>
             {m.languageToggleLabel}
           </Button>
           <IconButton
@@ -563,34 +971,40 @@ export default function IssueMonitorPanel() {
         </Row>
       </Row>
 
-      {snap ? (
-        <Row gap="xs" align="center" wrap>
-          <Badge tone="neutral">{m.summaryUniqueIssues(snap.uniqueIssueCount)}</Badge>
-          {snap.attentionIssueCount > 0 ? (
-            <Badge tone="warning">{m.summaryAttention(snap.attentionIssueCount)}</Badge>
-          ) : null}
-          {snap.workingIssueCount > 0 ? (
-            <Badge tone="accent">{m.summaryWorking(snap.workingIssueCount)}</Badge>
-          ) : null}
-          <Badge tone={sourceTone(overallSourceStatus(snap))}>
-            {`${m.sourceFreshnessLabel}: ${m.sourceStatusNames[overallSourceStatus(snap)]}`}
-          </Badge>
-        </Row>
-      ) : null}
-
-      {loadError ? (
+      {sourceNoticeOpen && loadError ? (
         <Callout tone="danger" icon="error" title={m.degradedHostTitle}>
           <Text size="xs">{loadError}</Text>
         </Callout>
       ) : null}
 
-      {snap ? renderDegradedCallout(snap, m) : null}
+      {sourceNoticeOpen && snap && sourceNotices(snap, m).map(({ status, title, body }) => (
+        <Callout
+          key={title}
+          tone={sourceTone(status)}
+          icon={status === 'unavailable' ? 'error' : 'warning'}
+          title={title}
+        >
+          <Text size="xs">{body}</Text>
+        </Callout>
+      ))}
+
+      {sourceNoticeOpen ? dataDetails(dataScope, id => {
+        changeHost(id)
+        set(querySectionAtom, null)
+      }, () => {
+        set(syncErrorAtom, false)
+        set(querySectionAtom, 'settings')
+      }) : null}
+
+      {settingsOpen && snap ? syncSettings(snap.settings.enableGitHubSync, refreshing, read(syncErrorAtom),
+        () => set(querySectionAtom, 'snapshot'),
+        () => void changeGitHubSync(!snap.settings.enableGitHubSync), m) : null}
 
       {navChoices && navChoices.length > 0 ? (
         <Card title={m.chooseDestinationTitle} description={m.chooseDestinationBody}>
           <Stack gap="xs">
             <List label={m.chooseDestinationTitle}>
-              {navChoices.map((dest) => (
+              {destinations.items.map((dest) => (
                 <ListItem
                   key={`${dest.workspaceId}:${dest.terminalId ?? 'ws'}:${dest.sessionId ?? 'none'}`}
                   title={dest.label}
@@ -611,11 +1025,8 @@ export default function IssueMonitorPanel() {
                 />
               ))}
             </List>
-            <Button
-              size="xs"
-              variant="ghost"
-              onPress={() => set(navChoiceAtom, null)}
-            >
+            {destinations.controls}
+            <Button size="xs" variant="ghost" onPress={() => set(navChoiceAtom, null)}>
               {m.cancel}
             </Button>
           </Stack>
@@ -656,25 +1067,120 @@ export default function IssueMonitorPanel() {
         </Callout>
       ) : null}
 
-      <Stack gap="xs">
-        <Input
-          type="search"
-          label={m.searchLabel}
-          labelHidden
-          placeholder={m.searchPlaceholder}
-          value={search}
-          onChange={(value) => set(searchAtom, value)}
-        />
-        <Select
-          label={m.projectFilterLabel}
-          labelHidden
-          value={safeProjectValue}
-          options={projectOptions}
-          onChange={(value) => set(projectFilterAtom, value)}
-        />
-      </Stack>
+      <Box direction="row" gap="xs" align="center">
+        <Box grow minWidth={0}>
+          <Input
+            type="search"
+            label={m.searchLabel}
+            labelHidden
+            placeholder={m.searchPlaceholder}
+            value={search}
+            onChange={setSearch}
+          />
+        </Box>
+        <Box shrink={false}>
+          <Button key="query:filters" icon="filter" size="sm" variant="outline"
+            tone={filtersOpen || filterChips.length ? 'accent' : 'neutral'}
+            onPress={() => set(querySectionAtom, filtersOpen ? null : 'filters')}>
+            {m.queryFilters + (filterChips.length ? ' ' + filterChips.length : '')}
+          </Button>
+        </Box>
+      </Box>
 
-      <Separator />
+      {filtersOpen ? (
+        <Box gap="xs" border radius="md" padding="sm">
+          <Box columns={2} gap="sm">
+            <Select label={m.projectFilterLabel} value={safeProjectValue} options={projectOptions}
+              onChange={value => changeScope(value, hostId)} />
+            {hostPicker(hosts, selected, changeHost, m)}
+          </Box>
+          <Row align="center" justify="between" gap="xs">
+            <List label={m.statusFilterTooltips.start}>
+              <ListItem key="filter:start" current={startOnly}
+                onPress={() => changeStatus(startOnly ? 'all' : 'start')}>
+                <Text size="xs" tone={startOnly ? 'accent' : 'neutral'}>
+                  {m.statusFilterLabels.start + (tabCounts.start ? ' ' + tabCounts.start : '')}
+                </Text>
+              </ListItem>
+            </List>
+            <Row gap="xs">
+              <Button key="query:reset" size="xs" variant="ghost" disabled={!filterChips.length}
+                onPress={() => {
+                  changeScope('all', 'all')
+                  if (startOnly) changeStatus('all')
+                }}>{m.resetScope}</Button>
+              <Button key="query:collapse" size="xs" variant="outline"
+                onPress={() => set(querySectionAtom, null)}>{m.collapseFilters}</Button>
+            </Row>
+          </Row>
+        </Box>
+      ) : filterChips.length ? (
+        <Row gap="xs" wrap>
+          {filterChips.map(chip => (
+            <Box key={chip.key} direction="row" align="center" gap="xs" maxWidth="100%"
+              background="accent" radius="full" paddingX="xs">
+              <Box minWidth={0}><Text size="xs" tone="accent" truncate>{chip.label}</Text></Box>
+              <Box shrink={false}>
+                <IconButton key={'clear:' + chip.key} icon="close" size="xs" variant="ghost" tone="accent"
+                  label={chip.remove} tooltip={chip.remove} onPress={chip.clear} />
+              </Box>
+            </Box>
+          ))}
+        </Row>
+      ) : null}
+
+      {snap ? (
+        <Box direction="row" gap="none" border background="muted" radius="md">
+          {statusTabs.map(tab => {
+            const current = statusFilter === tab
+            const count = tabCounts[tab]
+            const label = m.statusFilterLabels[tab]
+            // Reserve space for digits only on populated tabs, then share the remaining width.
+            const width = label.length * (locale === 'zh-CN' ? 12 : 6.5) + (count ? 4 + String(count).length * 7 : 0)
+            return (
+              <Box key={tab} width={width} grow minWidth={0}>
+                <List label={m.statusFilterTooltips[tab] + ' · ' + count}>
+                  <ListItem key={'filter:' + tab} current={current} onPress={() => changeStatus(tab)}>
+                    <Box direction="row" justify="center" minWidth={0}>
+                      <Box shrink={false}>
+                        <Text size="xs" weight={current ? 'semibold' : 'regular'} muted={!current}>
+                          {label + (count ? ' ' + count : '')}
+                        </Text>
+                      </Box>
+                    </Box>
+                  </ListItem>
+                </List>
+              </Box>
+            )
+          })}
+        </Box>
+      ) : null}
+
+      {query && !/^is:(waiting|stale)$/.test(query) &&
+        (filtered.matchingSessions.size > 0 || read(onlyMatchesAtom)) ? (
+        <Switch label={m.agent.onlyMatches} checked={read(onlyMatchesAtom)}
+          onChange={(value) => {
+            dismissAgentSelection()
+            resetPages()
+            set(onlyMatchesAtom, value)
+          }} />
+      ) : null}
+
+      {removalNotice()}
+      {snap && !snap.loading && showCompletedSection ? (
+        <Collapsible
+          title={m.completedSectionTitle(filtered.completed.length)}
+          open={completedView.open}
+          onChange={completedView.onChange}
+        >
+          {completedView.open ? (
+            <Stack gap="xs">
+              {completedGroups}
+              <Separator />
+            </Stack>
+          ) : null}
+        </Collapsible>
+      ) : null}
 
       {!snap || snap.loading ? (
         <Stack gap="xs">
@@ -686,16 +1192,32 @@ export default function IssueMonitorPanel() {
           </Text>
           <Skeleton shape="block" lines={3} label={m.loadingTitle} />
         </Stack>
-      ) : snap.issues.length === 0 ? (
+      ) : selected && !hostIssues.length && selected.state !== 'local' && selected.state !== 'visible' ? (
+        <Text size="xs" muted>{selected.state === 'omitted' ? m.host.missing : m.host.noCoverage}</Text>
+      ) : completedOnly ? (
+        completedGroups ?? (
+          <Text size="xs" muted>
+            {snap.issues.some((issue) => issue.completed)
+              ? m.completedNoMatches
+              : snap.settings.enableGitHubSync ? m.completedEmpty : m.completedSyncOff}
+          </Text>
+        )
+      ) : hasOtherHits && !visibleActive.length ? null : snap.issues.length === 0 ? (
         <EmptyState icon="bug" title={m.emptyTitle} description={m.emptyBody} />
-      ) : filtered.totalMatching === 0 ? (
-        <EmptyState icon="search" title={m.noMatchesTitle} description={m.noMatchesBody}>
+      ) : visibleActive.length === 0 &&
+        (statusFilter !== 'all' || filtered.completed.length === 0) ? (
+        <EmptyState
+          icon="search"
+          title={m.noMatchesTitle}
+          description={statusFilter !== 'all' ? m.noMatchingTabBody : m.noMatchesBody}
+        >
           <Button
             size="xs"
             variant="outline"
             onPress={() => {
-              set(searchAtom, '')
-              set(projectFilterAtom, 'all')
+              setSearch('')
+              changeScope('all', 'all')
+              set(statusFilterAtom, 'all')
             }}
           >
             {m.clearFilters}
@@ -703,36 +1225,28 @@ export default function IssueMonitorPanel() {
         </EmptyState>
       ) : (
         <Stack gap="sm">
-          {filtered.active.map((issue) => renderIssueCard(issue, m))}
-
-          {filtered.completed.length > 0 ? (
-            <Collapsible
-              title={m.completedSectionTitle(filtered.completed.length)}
-              defaultOpen={false}
-            >
-              <Stack gap="xs">
-                {filtered.completed.map((issue) => renderIssueCard(issue, m))}
-              </Stack>
-            </Collapsible>
-          ) : null}
+          {activeGroups}
         </Stack>
       )}
 
-      {snap && snap.unassignedWorkspaces.length > 0 ? (
+      {snap && unassigned.length > 0 ? (
         <Collapsible
-          title={m.unassignedSectionTitle(snap.unassignedWorkspaces.length)}
+          title={m.unassignedSectionTitle(unassigned.length)}
           description={m.unassignedSectionDesc}
-          defaultOpen={snap.settings.showUnassignedByDefault}
+          open={unassignedView.open} onChange={unassignedView.onChange}
         >
           <Stack gap="xs">
-            {snap.unassignedWorkspaces.map((ws) => {
+            {unassignedView.open ? unassignedPage.items.map((ws) => {
+              const key = hostKey(ws.hostId, ws.workspaceId)
+              const hits = pageOf('unassigned:' + key, ws.agents, 6, m, dismissAgentSelection)
               const topAgent = ws.agents[0]
+              const showAgents = query || (ws.hostId && ws.hostId !== 'local' && ws.agents.length > 0)
               return (
-                <Card key={ws.workspaceId}>
+                <Card key={key}>
                   <Stack gap="xs">
                     <Row justify="between" align="center" gap="xs" wrap>
                       <Text size="sm" weight="medium" truncate>
-                        {ws.name}
+                        {hostLabel(ws.hostId ?? unknownHost, hosts, m)} · {ws.name}
                       </Text>
                       <Badge tone={ws.reason === 'ambiguous' ? 'warning' : 'neutral'}>
                         {ws.reason === 'ambiguous'
@@ -742,10 +1256,10 @@ export default function IssueMonitorPanel() {
                     </Row>
                     <Row gap="xs" align="center" justify="between" wrap>
                       <Text size="xs" muted truncate>
-                        {ws.branch ?? ws.path}
-                        {topAgent ? ` · ${m.activityNames[topAgent.activityState]}` : ''}
+                        {ws.branch ?? (ws.hostId && ws.hostId !== 'local' ? m.host.agents(ws.agents.length) : ws.path)}
+                        {topAgent ? ` · ${m.agent.states[agentStatus(topAgent)]}` : ''}
                       </Text>
-                      <Button
+                      {ws.hostId === 'local' && !ws.stale ? <Button
                         size="xs"
                         variant="ghost"
                         onPress={() =>
@@ -756,34 +1270,53 @@ export default function IssueMonitorPanel() {
                         }
                       >
                         {m.openWorkspaceAction}
-                      </Button>
+                      </Button> : <Text muted size="xs">{m.host.readOnly}</Text>}
                     </Row>
+                    {showAgents ? (
+                      <List label={query ? m.agent.matches(ws.agents.length) : m.host.agents(ws.agents.length)}>
+                        {hits.items.map(a => {
+                          const { icon, label } = renderAgentIdentity(a, m, snap)
+                          return (
+                            <ListItem key={a.sessionKey} icon={icon}>
+                              <Row justify="between" align="center" gap="xs">
+                                {label}
+                                {renderAgentStatus(a, m)}
+                              </Row>
+                            </ListItem>
+                          )
+                        })}
+                      </List>
+                    ) : null}
+                    {showAgents ? hits.controls : null}
                   </Stack>
                 </Card>
               )
-            })}
+            }) : null}
+            {unassignedView.open ? unassignedPage.controls : null}
           </Stack>
         </Collapsible>
       ) : null}
 
-      {snap && snap.detachedAgents.length > 0 ? (
+      {snap && detached.length > 0 ? (
         <Collapsible
-          title={m.detachedSectionTitle(snap.detachedAgents.length)}
+          title={m.detachedSectionTitle(detached.length)}
           description={m.detachedSectionDesc}
-          defaultOpen={false}
+          open={detachedView.open} onChange={detachedView.onChange}
         >
-          <Stack gap="xs">
-            {snap.detachedAgents.map((agent) => (
-              <Row key={agent.sessionKey} justify="between" align="center" gap="xs" wrap>
-                <Text size="xs" truncate>
-                  {agent.title ?? agent.sessionKey}
-                </Text>
-                <Badge tone={activityTone(agent.activityState)}>
-                  {m.activityNames[agent.activityState]}
-                </Badge>
-              </Row>
-            ))}
-          </Stack>
+          <List label={m.detachedSectionTitle(detached.length)}>
+            {detachedView.open ? detachedPage.items.map((agent) => {
+              const { icon, label } = renderAgentIdentity(agent, m, snap)
+              return (
+                <ListItem key={agent.sessionKey} icon={icon}>
+                  <Row justify="between" align="center" gap="xs" wrap>
+                    {label}
+                    {renderAgentStatus(agent, m)}
+                  </Row>
+                </ListItem>
+              )
+            }) : null}
+          </List>
+          {detachedView.open ? detachedPage.controls : null}
         </Collapsible>
       ) : null}
     </Stack>
