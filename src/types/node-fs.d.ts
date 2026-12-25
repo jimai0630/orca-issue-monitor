@@ -1,5 +1,6 @@
 declare module 'node:fs' {
   export interface Stats {
+    mode: number
     size: number
     mtimeMs: number
     ino: number
@@ -41,11 +42,11 @@ declare module 'node:fs/promises' {
     close(): Promise<void>
   }
 
-  export function lstat(path: string): Promise<Stats>
+  export function lstat(path: string | URL): Promise<Stats>
   export function stat(path: string): Promise<Stats>
   export function realpath(path: string): Promise<string>
   export function readdir(path: string, options: { withFileTypes: true }): Promise<Dirent[]>
-  export function readFile(path: string, encoding: 'utf8'): Promise<string>
+  export function readFile(path: string | URL, encoding: 'utf8'): Promise<string>
   export function open(path: string, flags: string): Promise<FileHandle>
   export function mkdtemp(prefix: string): Promise<string>
   export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>
