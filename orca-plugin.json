@@ -1,0 +1,119 @@
+{
+  "manifestVersion": 2,
+  "id": "issue-monitor",
+  "name": "Issue Monitor",
+  "version": "0.4.0",
+  "description": "Track GitHub issues across Orca worktrees and live AI agents, spot agents waiting for input, monitor optional workflow stages and PR readiness, and jump back safely.",
+  "license": "MIT",
+  "repository": "https://github.com/jimai0630/orca-issue-monitor",
+  "homepage": "https://github.com/jimai0630/orca-issue-monitor",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "issues",
+        "title": "Issue Monitor",
+        "icon": "bug",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "issue-monitor.refresh",
+        "title": "Issue Monitor: Refresh Issues"
+      }
+    ],
+    "events": [
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
+    ],
+    "statusBarItems": [
+      {
+        "id": "issue-summary",
+        "text": "Issues: 0",
+        "icon": "bug",
+        "tone": "neutral",
+        "tooltip": "Orca Issue Monitor — click to refresh",
+        "command": "issue-monitor.refresh"
+      }
+    ],
+    "settings": [
+      {
+        "key": "language",
+        "title": "Display Language",
+        "description": "Interface language for the Issue Monitor sidebar and status bar.",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "en", "zh-CN"],
+        "enumLabels": ["Follow Orca", "English", "简体中文"]
+      },
+      {
+        "key": "enableCliDiscovery",
+        "title": "Read Linked Issues from Local Orca CLI",
+        "description": "Runs `orca worktree list --json` read-only to read linked GitHub issues. Disable to test or run in Host API fallback mode.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "cliPath",
+        "title": "Orca CLI Executable Path",
+        "description": "Optional path to the local `orca` executable when it is not on PATH.",
+        "type": "string",
+        "default": "",
+        "placeholder": "orca"
+      },
+      {
+        "key": "showUnassignedByDefault",
+        "title": "Expand Unassigned Workspaces by Default",
+        "description": "Keep unlinked or ambiguous workspaces expanded in the sidebar.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "enableWorkflowFeed",
+        "title": "Read Local Workflow Progress Feed (Opt-In)",
+        "description": "Optionally read versioned (v1) workflow stages, review rounds, and pending decisions from a user-selected local file or folder. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "workflowFeedPath",
+        "title": "Local Workflow Feed Path",
+        "description": "Absolute path to a bounded local workflow feed (.jsonl, .ndjson, .json file, or flat directory). Symlinks and path traversal are rejected.",
+        "type": "string",
+        "default": "",
+        "placeholder": "/path/to/workflow-feed.jsonl"
+      },
+      {
+        "key": "enableGitHubSync",
+        "title": "Reconcile GitHub Issue, PR & CI Status (Opt-In, Read-Only)",
+        "description": "Optionally query GitHub read-only via your local `gh` CLI to reconcile issue state, PR state, and CI checks with local progress. Disabled by default.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "ghPath",
+        "title": "GitHub CLI Executable Path",
+        "description": "Optional path to the local `gh` executable when it is not on PATH.",
+        "type": "string",
+        "default": "",
+        "placeholder": "gh"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ]
+}

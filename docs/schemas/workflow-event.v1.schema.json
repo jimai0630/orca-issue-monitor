@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jimai0630/orca-issue-monitor/schemas/workflow-event.v1.schema.json",
+  "title": "Orca Issue Monitor Workflow Event v1",
+  "description": "Versioned, opt-in, display-only workflow event schema for reporting development stages, pending decisions, review rounds, and local PR readiness evidence.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "issue",
+    "run",
+    "sequence",
+    "stage",
+    "revision",
+    "observedAt"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "eventId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "issue": {
+      "type": "object",
+      "required": ["provider", "owner", "repo", "number"],
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "const": "github" },
+        "host": { "type": "string", "minLength": 1, "maxLength": 128, "default": "github.com" },
+        "owner": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "repo": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "number": { "type": "integer", "minimum": 1 },
+        "title": { "type": ["string", "null"], "maxLength": 200 },
+        "url": { "type": ["string", "null"], "maxLength": 300 }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supersedesRunId": { "type": ["string", "null"], "maxLength": 128 },
+        "retired": { "type": "boolean", "default": false },
+        "label": { "type": ["string", "null"], "maxLength": 120 }
+      }
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "stage": {
+      "enum": [
+        "analysis",
+        "plan-decision",
+        "development",
+        "review-decision",
+        "review",
+        "rework",
+        "finalization"
+      ]
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "candidate": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "commitSha": { "type": ["string", "null"], "maxLength": 64 },
+        "branch": { "type": ["string", "null"], "maxLength": 160 },
+        "worktreePath": { "type": ["string", "null"], "maxLength": 300 },
+        "worktreeDirty": { "type": "boolean", "default": false },
+        "existingPrNumber": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "actor": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": ["agent", "reviewer", "workflow", "human", "unknown"]
+        },
+        "name": { "type": ["string", "null"], "maxLength": 120 },
+        "role": { "type": ["string", "null"], "maxLength": 80 },
+        "workspaceId": { "type": ["string", "null"], "maxLength": 256 },
+        "terminalId": { "type": ["string", "null"], "maxLength": 128 },
+        "sessionId": { "type": ["string", "null"], "maxLength": 128 }
+      }
+    },
+    "observedAt": {
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "string", "format": "date-time" }
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 280
+    },
+    "action": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": ["none", "decision", "prompt", "blockage", "handoff"]
+        },
+        "label": { "type": ["string", "null"], "maxLength": 120 },
+        "detail": { "type": ["string", "null"], "maxLength": 280 },
+        "decisionScope": {
+          "type": ["string", "null"],
+          "enum": ["plan", "review", "release", "other", null]
+        },
+        "handoffState": {
+          "type": ["string", "null"],
+          "enum": ["pending", "interrupted", "uncertain", null]
+        }
+      }
+    },
+    "outcome": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "in-progress",
+            "waiting-decision",
+            "blocked",
+            "ready",
+            "changes-requested",
+            "conditional",
+            "failed",
+            "superseded",
+            "retired",
+            "handoff-interrupted"
+          ]
+        },
+        "independentReview": {
+          "type": ["string", "null"],
+          "enum": ["passed", "failed", "conditional", "pending", "not-started", null]
+        },
+        "finalizationPassed": { "type": ["boolean", "null"] },
+        "blockers": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "type": "string", "maxLength": 120 }
+        },
+        "checks": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": ["name", "status"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "status": {
+                "enum": ["passed", "failed", "pending", "unverified", "skipped"]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

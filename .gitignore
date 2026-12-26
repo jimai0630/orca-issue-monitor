@@ -155,3 +155,9 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Orca generated typings and shots
+.orca/
+
+# Optional reference images for local development only.
+/assets/local-agents/
