@@ -24,6 +24,8 @@ An Orca sidebar & status bar plugin for tracking GitHub issues across worktrees 
 
 ## Agent controls
 
+While the plugin is running, it refreshes enabled sources every 30 seconds. A red exclamation mark on the refresh icon indicates a failed or incomplete sync. Click it to retry immediately. A successful sync clears the warning.
+
 Use `#42` for an exact Issue number and `PR #107` for a linked pull request. Search for `is:stale` to inspect history or `is:waiting` for waiting and blocked sessions. **Matching sessions only** narrows text results to the matching rows. Long lists have page controls. Matching sessions are highlighted inside temporarily expanded groups. Clearing the search restores your usual view. Agent rows pair provider names with [icons from Orca](assets/agents/NOTICE.md) and fall back to native category icons when an image is missing. Select a live session or its crosshair to verify and open it in one step. **Details** shows the original name and worktree without switching terminals.
 
 Expired sessions appear inline. Agent and worktree deletion have separate previews. The current Host API cannot safely execute either deletion. Click the trash icon on a local expired row to clear only that monitor record immediately, even after pane reuse or loss of the session ID. Undo restores the last record if its key is still free. Terminals and conversation history are preserved. See [agent controls and limitations](docs/agent-controls.md).
@@ -73,7 +75,7 @@ Review Orca's approval prompt for the plugin's capabilities (`workspace:read`, `
      ```
 2. **Read-Only GitHub PR & CI Reconciliation** (`enableGitHubSync: false`):
    - Authenticate `gh` (`gh auth login`), then enable **Reconcile GitHub Issue, PR & CI Status** in Issue Monitor settings.
-   - Select the update time or warning in the header to see host coverage and GitHub checks. Choose **Manage** to change sync settings. Viewing status leaves sync unchanged. Each host uses its own gh login. Remote-only issues never go to local gh. This development build supports one explicitly [bound Parallels guest](docs/privacy-and-permissions.md). Other hosts without a verified transport show unavailable. Host filters do not change query scope. The panel distinguishes verified, unavailable and expired observations.
+   - Select the database icon in the header to see host coverage and GitHub checks. Choose **Manage** to change sync settings. Viewing status leaves sync unchanged. Each host uses its own gh login. Remote-only issues never go to local gh. This development build supports one explicitly [bound Parallels guest](docs/privacy-and-permissions.md). Other hosts without a verified transport show unavailable. Host filters do not change query scope. The panel distinguishes verified, unavailable and expired observations.
 
 ---
 

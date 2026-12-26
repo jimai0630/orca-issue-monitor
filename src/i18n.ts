@@ -15,18 +15,18 @@ import type {
 } from './protocol'
 
 const dataEnglish = {
-  updated: 'Updated', lastUpdate: 'Last update', unknown: 'Time unknown', failed: 'Update failed',
-  stale: 'Out of date', hostError: 'Host unavailable', partial: 'Partial data', githubGap: 'GitHub partial',
-  githubError: 'GitHub unverified', cliError: 'Links unavailable', syncing: 'Updating…',
+  lastUpdate: 'Last update', unknown: 'Time unknown', failed: 'Sync failed',
+  hostError: 'Host unavailable', partial: 'Partial data', githubGap: 'GitHub partial',
+  githubError: 'GitHub unverified', cliError: 'Links unavailable',
   sync: (on: boolean): string => on ? 'GitHub sync on · Read only' : 'GitHub sync off',
   manage: 'Manage', settings: 'Sync settings', back: 'Back to status',
   allHosts: 'Changes apply to all hosts and projects, including those outside the current filters.',
   read: 'Read'
 }
 const dataChinese: typeof dataEnglish = {
-  updated: '更新于', lastUpdate: '上次更新', unknown: '时间未知', failed: '更新失败',
-  stale: '数据过期', hostError: '主机读取失败', partial: '覆盖不全', githubGap: 'GitHub 部分未核实',
-  githubError: 'GitHub 未核实', cliError: '关联读取失败', syncing: '更新中…',
+  lastUpdate: '上次更新', unknown: '时间未知', failed: '同步失败',
+  hostError: '主机读取失败', partial: '覆盖不全', githubGap: 'GitHub 部分未核实',
+  githubError: 'GitHub 未核实', cliError: '关联读取失败',
   sync: on => on ? 'GitHub 同步已开启 · 只读' : 'GitHub 同步已关闭',
   manage: '管理设置', settings: '同步设置', back: '返回数据状态',
   allHosts: '设置对全部主机和项目生效，不受当前筛选限制。',

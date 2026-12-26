@@ -1,6 +1,5 @@
-import { Box, Button, List, ListItem, RelativeTime, Row, Text, type Tone } from 'orca'
+import { Box, Button, IconButton, Image, List, ListItem, RelativeTime, Row, Text } from 'orca'
 import { GITHUB_FRESH_MS } from './domain/issue-status'
-import { REMOTE_FRESH_MS } from './domain/hosts'
 import { hostDetails, hostLabel, observationTime } from './host-view'
 import type { Messages } from './i18n'
 import type { HostObservation, MonitorSnapshot } from './protocol'
@@ -31,42 +30,42 @@ function timestamp(at: number) {
     ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds())
 }
 
-function statusMessage({ snap, hosts, coverage, m }: DataScope, refreshing: boolean, failed: boolean):
-  { label?: string; tone: Tone } {
+// An expired evidence window alone is not a failed sync. Keep age and
+// coverage in details and badge only an unsuccessful read of an enabled source.
+export function syncFailure(snap: MonitorSnapshot | null, requestFailed: boolean, m: Messages) {
   const d = m.data
-  const warn = (label: string) => ({ tone: 'warning' as const, label })
-  if (failed) return { tone: 'danger', label: d.failed }
-  if (refreshing || !snap || snap.loading) return { tone: 'neutral', label: d.syncing }
+  if (requestFailed) return d.failed
+  if (!snap || snap.loading) return null
   const h = snap.sourceHealth
-  const github = snap.settings.enableGitHubSync
-  if (h.host === 'unavailable' && ![h.cli, h.workflowFeed, h.github].some(s => s === 'ok' || s === 'partial') &&
-      !hosts.some(host => host.state === 'paired')) return { tone: 'danger', label: d.failed }
-  if (h.host === 'unavailable' || hosts.some(host => host.state === 'unavailable')) return warn(d.hostError)
-  if ([h.host, h.cli, h.workflowFeed, h.github].includes('stale') || (github && coverage.expired) ||
-      hosts.some(host => host.id !== 'local' && host.observedAt && snap.generatedAt - host.observedAt >= REMOTE_FRESH_MS)) {
-    return warn(d.stale)
+  if (h.host === 'unavailable' || h.host === 'stale' || h.hosts?.some(host => host.state === 'unavailable')) {
+    return d.hostError
   }
-  if (h.cli === 'unavailable' || h.cli === 'disabled') return warn(d.cliError)
-  if (h.host !== 'ok' || h.cli === 'partial' || h.hostTruncated || h.cliTruncated || h.omittedHosts.length ||
+  if (h.cli === 'unavailable' || h.cli === 'stale') return d.cliError
+  if (h.host === 'partial' || h.cli === 'partial' || h.hostTruncated || h.cliTruncated || h.omittedHosts.length ||
       (h.workflowFeed !== 'disabled' && h.workflowFeed !== 'ok') ||
-      hosts.some(host => host.agentCoverageMissing || host.unmatchedAgents ||
-        !['local', 'paired', 'visible'].includes(host.state))) return warn(d.partial)
-  if (github && (coverage.unavailable || h.github !== 'ok')) {
-    return warn(coverage.fresh || h.github === 'partial' ? d.githubGap : d.githubError)
+      h.hosts?.some(host => host.agentCoverageMissing || host.unmatchedAgents ||
+        ['partial', 'truncated', 'omitted'].includes(host.state))) return d.partial
+  if (snap.settings.enableGitHubSync && h.github !== 'ok') {
+    return h.github === 'partial' ? d.githubGap : d.githubError
   }
-  return { tone: 'neutral' }
+  return null
 }
 
-export function dataIndicator(scope: DataScope, refreshing: boolean, failed: boolean, open: boolean, toggle: () => void) {
-  const { snap, selected, m } = scope
-  const at = lastUpdate(snap, selected)
-  const { label, tone } = statusMessage(scope, refreshing, failed)
+export function refreshButton(m: Messages, refreshing: boolean, failed: boolean, refresh: () => void) {
+  const label = refreshing ? m.refreshing : m.refresh
+  if (!failed) return (
+    <IconButton key="query:refresh" icon="refresh" size="xs" variant="ghost"
+      label={label} disabled={refreshing} onPress={refresh} />
+  )
+  // Orca's IconButton cannot overlay a badge. Use one composite glyph
+  // inside a single press target so the warning itself also retries.
+  const retry = m.data.failed + ' · ' + label
   return (
-    <List label={m.sourceStatusTooltip}>
-      <ListItem key="query:snapshot" current={open} onPress={toggle}>
-        <Text size="xs" tone={tone} muted={tone === 'neutral'}>
-          {label ?? (at ? <>{m.data.updated + ' '}<RelativeTime at={at} format="short" /></> : m.data.unknown)}
-        </Text>
+    <List label={retry}>
+      <ListItem key="query:refresh" disabled={refreshing} onPress={refresh}>
+        <Box width={20} height={20} shrink={false}>
+          <Image key="sync-failed" src="assets/sync-failed.png" alt={retry} size="full" fit="contain" />
+        </Box>
       </ListItem>
     </List>
   )

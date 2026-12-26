@@ -39,7 +39,7 @@ export function hostDetails(hosts: HostObservation[], selected: HostObservation 
         const at = observationTime(h.observedAt, now)
         const stale = isRemote && at && now - at >= REMOTE_FRESH_MS
         const state = h.state === 'unavailable' || h.state === 'omitted' ? m.host.state[h.state] :
-          stale ? m.data.stale : h.state === 'local' ? m.data.read : m.host.state[h.state]
+          stale ? m.host.noCoverage : h.state === 'local' ? m.data.read : m.host.state[h.state]
         const problem = h.agentCoverageMissing ? m.host.missingAgents :
           h.unmatchedAgents ? m.host.unmatched(h.unmatchedAgents) : null
         const warning = problem || stale || !['paired', 'local', 'visible'].includes(h.state)

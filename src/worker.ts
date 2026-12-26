@@ -40,8 +40,15 @@ const STORAGE_KEY_WORKFLOW = 'issueMonitor.workflow.v1'
 const STATUS_BAR_ITEM_ID = 'issue-summary'
 const CLI_WORKTREE_LIMIT = 200
 const CLI_TIMEOUT_MS = 6_000
+const AUTO_SYNC_MS = 30_000
+
+function scheduleInterval(run: () => Promise<void>, ms: number): Disposable {
+  const timer = setInterval(run, ms)
+  return { dispose: () => clearInterval(timer) }
+}
 
 export interface WorkerOptions {
+  scheduleInterval?: typeof scheduleInterval
   isolation?: IsolationBinding
   cliDiscoverer?: CliDiscoverer
   pairedReader?: (local: Awaited<ReturnType<CliDiscoverer>>) => Promise<PairedSnapshot | undefined>
@@ -127,6 +134,7 @@ export class IssueMonitorWorkerController {
   private readonly workflowReader: WorkflowFeedReader
   private readonly githubClient: GitHubStatusClient
   private readonly now: () => number
+  private readonly every: typeof scheduleInterval
   private localeHint: string
   private readonly tracker = new ActivityTracker()
   private readonly detachedTracker = new ActivityTracker()
@@ -191,6 +199,7 @@ export class IssueMonitorWorkerController {
     this.isolation = options?.isolation
     this.cliDiscoverer = options?.cliDiscoverer ?? defaultCliDiscoverer
     this.now = options?.now ?? (() => Date.now())
+    this.every = options?.scheduleInterval ?? scheduleInterval
     this.pairedReader = options?.pairedReader ?? (options?.cliDiscoverer ? undefined : async local => {
       const pin = await readHostPin(new URL('../.orca/paired-issue-host', import.meta.url))
       return collectPaired(local, pin, this.cliPath, this.now)
@@ -357,7 +366,12 @@ export class IssueMonitorWorkerController {
       })
     )
 
-    // Rebuild live state on activation immediately; never leave cached stale data unrefreshed.
+    // One timer per worker, regardless of how many panel instances are open.
+    this.disposables.push(this.every(async () => {
+      if (this.disposed || this.actionPending || this.inFlightRefresh) return
+      await this.refresh('auto')
+    }, AUTO_SYNC_MS))
+    // Rebuild live state on activation without waiting for the first tick.
     await this.refresh('activation')
   }
 
@@ -563,7 +577,14 @@ export class IssueMonitorWorkerController {
     if (this.inFlightRefresh) {
       return this.inFlightRefresh
     }
-    this.inFlightRefresh = this.performRefresh(reason).finally(() => {
+    this.inFlightRefresh = this.performRefresh(reason).catch(async () => {
+      // Expected source failures already carry their own status. If discovery
+      // aborted unexpectedly, keep the last snapshot but invalidate its evidence.
+      this.hostStatus = 'stale'
+      const stale = markSnapshotStale(this.snapshot ?? this.rebuildSnapshotFromState())
+      await this.publishSnapshot(stale, false)
+      return stale
+    }).finally(() => {
       this.inFlightRefresh = null
     })
     return this.inFlightRefresh

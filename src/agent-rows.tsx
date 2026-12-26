@@ -333,6 +333,42 @@ function renderDetails(issue: AgentScope, agent: AgentRecord, m: Messages) {
   )
 }
 
+// Use the same three fixed slots for local, expired and read-only rows.
+// A disabled crosshair must never dispatch the row's primary action.
+function locateButton(key: string, label: string, disabled: boolean, locate: () => void) {
+  return (
+    <Box width={24} height={24} justify="center" align="center" shrink={false}>
+      <List label={label}>
+        <ListItem key={'locate:' + key} onPress={locate} disabled={disabled}>
+          <Box width={8} height={12} align="center" justify="center">
+            <Box width={15} height={15} shrink={false}>
+              <Image src={`assets/locate-${env.theme.colorScheme}.png`} alt={label} size="full" fit="contain" />
+            </Box>
+          </Box>
+        </ListItem>
+      </List>
+    </Box>
+  )
+}
+
+export function detachedAgentRow(agent: AgentRecord, m: Messages, snap: MonitorSnapshot) {
+  const { icon, label, name } = renderAgentIdentity(agent, m, snap)
+  return (
+    <Box key={'detached:' + agent.sessionKey} direction="row" align="center" gap="none">
+      <Box grow minWidth={0}>
+        <List label={m.detachedSectionDesc}>
+          <ListItem key={agent.sessionKey} icon={icon}>
+            <Row align="center" gap="xs">{label}{renderAgentStatus(agent, m)}</Row>
+          </ListItem>
+        </List>
+      </Box>
+      {locateButton(agent.sessionKey, m.agent.locate + ' · ' + name, true, () => {})}
+      <IconButton key={'remove:' + agent.sessionKey} size="xs" icon="delete" variant="ghost"
+        label={m.agent.deleteAgent + ' · ' + name} tooltip={m.detachedSectionDesc} disabled onPress={() => {}} />
+    </Box>
+  )
+}
+
 export function renderAgentRows(
   issue: AgentScope, snap: MonitorSnapshot, m: Messages,
   navigate: (request: NavigateRequest) => Promise<void>, recheck: () => Promise<void>,
@@ -467,9 +503,8 @@ export function renderAgentRows(
     }
     const rowName = stale ? (finished ? m.agent.finished : m.agent.states.stale) + ' · ' + name : name
     const primary = view.remote ? m.agent.findRemote : canLocate ? (waiting ? m.agent.conversation : m.agent.locate) : m.agent.detail
-    // Reserve three 24px slots. Focus and recheck are exclusive. Details stay
-    // in the middle and removal stays on the right as the session changes.
-    const alignActions = canLocate || canRecheck ? 'start' : 'end'
+    const locateLabel = canLocate ? primary : m.agent.locate + ' · ' + (view.remote ? m.host.readOnly : stale
+      ? m.agent.states.stale : identityReason)
     const shortcut = (key: string, symbol: IconName, action: string, press: () => unknown, disabled = false) => (
       <IconButton key={key + ':' + agent.sessionKey} size="xs" icon={symbol} variant="ghost"
         label={Array.from(action + ' · ' + rowName).slice(0, 245).join('')} tooltip={action} disabled={pending || disabled} onPress={press} />
@@ -490,28 +525,16 @@ export function renderAgentRows(
             </List>
           </Box>
           {/* ListItem owns the full press target. Sibling buttons never dispatch the row press. */}
-          <Box width={view.remote ? 24 : 72} shrink={false} direction="row" justify={alignActions}>
+          <Box width={canRecheck ? 96 : 72} shrink={false} direction="row">
             <Toolbar label={m.agent.actions + ' · ' + rowName} gap="none">
-              {canLocate ? (
-                <Box width={24} height={24} justify="center" align="center" shrink={false}>
-                  <List label={primary + ' · ' + rowName}>
-                    <ListItem key={'locate:' + agent.sessionKey} onPress={locate} disabled={pending}>
-                      <Box width={8} height={12} align="center" justify="center">
-                        <Box width={15} height={15} shrink={false}>
-                          <Image src={`assets/locate-${env.theme.colorScheme}.png`}
-                            alt={primary + ' · ' + rowName} size="full" fit="contain" />
-                        </Box>
-                      </Box>
-                    </ListItem>
-                  </List>
-                </Box>
-              ) : null}
               {canRecheck ? shortcut('recheck', 'refresh', m.agent.verify, refresh) : null}
+              {locateButton(agent.sessionKey, locateLabel + ' · ' + rowName, pending || !canLocate, locate)}
               {shortcut('detail', 'info', details ? m.agent.hideDetail : view.remote ? m.agent.findRemote : m.agent.detail, toggleDetails)}
-              {!view.remote ? shortcut('remove', 'delete',
-                dismissible ? m.agent.clearRecord : trial ? m.agent.deleteAgent + ' ' + agent.sessionId!.slice(-6) :
-                  allowPreview ? m.agent.deleteAgent : removalReason,
-                remove, !allowPreview && !dismissible) : null}
+              {shortcut('remove', 'delete',
+                view.remote ? m.agent.deleteAgent + ' · ' + m.host.readOnly :
+                  dismissible ? m.agent.clearRecord : trial ? m.agent.deleteAgent + ' ' + agent.sessionId!.slice(-6) :
+                    allowPreview ? m.agent.deleteAgent : removalReason,
+                remove, !allowPreview && !dismissible)}
             </Toolbar>
           </Box>
         </Box>
