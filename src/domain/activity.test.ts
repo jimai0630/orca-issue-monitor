@@ -368,3 +368,21 @@ test('late prior occupants cannot displace a new occupant or resurrect removed s
   assert.equal(restart.applyEvent(old).applied, false)
   assert.ok(restart.applyEvent({ ...old, receivedAt: 250 }).applied)
 })
+
+test('anonymous stale markers suppress the old event across restart without hiding new activity on its handle', () => {
+  const old = { workspaceId: 'w', terminalId: 't', paneKey: 'p', receivedAt: 100, state: 'done' as const }
+  const tracker = new ActivityTracker()
+  tracker.applyEvent(old)
+  tracker.applyEvent({ ...old, sessionId: 'new', receivedAt: 200, state: 'working' })
+  const historical = tracker.getAll().find(a => a.paneReused)!
+  tracker.forgetRecords([historical])
+  assert.deepEqual(tracker.getAll().map(a => a.sessionId), ['new'])
+  for (const update of [{ receivedAt: 300 }, { state: 'working' as const }, { workspaceId: 'other' }]) {
+    const restart = new ActivityTracker()
+    restart.restoreFromCache([], tracker.getDismissed())
+    assert.equal(restart.applyEvent({ ...old, receivedAt: 90 }).applied, false)
+    assert.equal(restart.applyEvent(old).applied, false)
+    assert.ok(restart.applyEvent({ ...old, ...update }).applied)
+    assert.equal(restart.restoreRemovedRecord(historical), 'workspaceId' in update)
+  }
+})

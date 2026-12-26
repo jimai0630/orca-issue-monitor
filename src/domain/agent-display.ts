@@ -1,4 +1,4 @@
-import { localTarget } from './hosts'
+import type { AgentScope } from './agent-scope'
 import type { AgentRecord, IssueGroup, MonitorSnapshot } from '../protocol'
 
 const agentNames = new Map([
@@ -99,19 +99,13 @@ export function hasCompleteHost(snapshot: MonitorSnapshot): boolean {
 
 export function isRemovable(agent: AgentRecord): boolean {
   if (agent.remoteHostId || !agent.workspaceId || agent.detached || agent.sessionKey.startsWith('ws-status:')) return false
-  if (!isStale(agent)) return isEndedTurn(agent) && hasLiveIdentity(agent)
-  // A confirmed pane replacement identifies the old local record even when
-  // the host has already discarded its terminal handle.
-  return !agent.live && (!!agent.sessionId?.trim() || agent.paneReused)
+  // A failed refresh can mark a live turn stale. Only historical records
+  // may be dismissed. Neither a pane nor a provider session ID is required.
+  return !agent.live && !!agent.sessionKey.trim() && !agent.workspaceId.startsWith('paired:')
 }
 
-export function canCleanRecords(snapshot: MonitorSnapshot, issue: IssueGroup, targets: readonly AgentRecord[]): boolean {
-  const health = snapshot.sourceHealth
-  if (!hasCompleteHost(snapshot) || health.cliTruncated || !targets.length ||
-      !targets.every(a => localTarget(issue, a))) return false
-  if (health.cli === 'ok' || health.cli === 'disabled') return health.omittedHosts.length === 0
-  return health.cli === 'partial' && health.omittedHosts.length > 0 &&
-    !health.omittedHosts.includes('local') && targets.every(a =>
-      !!a.workspaceId && health.verifiedLocalWorkspaces?.includes(a.workspaceId) &&
-      issue.worktrees.some(w => w.workspaceId === a.workspaceId && w.hostId === 'local' && !w.stale))
+export function canDismissRecord(scope: AgentScope, record: AgentRecord): boolean {
+  if (!isRemovable(record)) return false
+  const trees = scope.worktrees.filter(tree => tree.workspaceId === record.workspaceId)
+  return trees.length === 1 && trees[0].hostId === 'local'
 }

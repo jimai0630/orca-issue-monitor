@@ -33,37 +33,48 @@ Orca 的 `agents.list` 不含回合结果。面板只接受 `agent.status.change
 
 主机筛选默认使用本机 Orca 已列出的工作区。开发版可额外绑定一台已配对环境。只有本机明确列出唯一的配对 ID、名称无歧义且 ID 与本地绑定完全一致时才会定向读取。插件激活或刷新时采集，切换主机只过滤快照，不发起连接。配对返回的 local 属于配对设备，按其配对 ID 隔离。未关联 Issue 的工作树与文件夹会话保留在「未关联工作区」。
 
-主机栏显示最近观测时间及覆盖范围。「已读取」只说明这次读取成功。未覆盖、截断、部分覆盖、读取失败和状态未知分别提示，无法据此判断设备离线。读取失败保留既有观测，禁止将旧状态当成当前进展。远端只有详情。定位、移除、撤销和批量清理均只支持本机，目标身份有歧义时停止操作。
+主机栏显示最近观测时间及覆盖范围。「已读取」只说明这次读取成功。未覆盖、截断、部分覆盖、读取失败和状态未知分别提示，无法据此判断设备离线。读取失败保留既有观测，禁止将旧状态当成当前进展。远端只有详情。定位、核对和撤销只支持本机，目标身份有歧义时停止操作。
 
 远端会话没有定位准星。点会话行或信息图标查看「查找只读会话」。按提示在 Orca 中找对应主机、仓库、Issue 和工作树，再从候选会话的菜单复制 Orca 会话 ID，粘贴到详情的核对框并回车。仅在本机内存核对完整 ID、主机和工作树对应的摘要，不保存输入，不跳转或操作会话。匹配只说明是该次快照中的会话。身份缺失、来源不完整或快照超过 5 分钟时不能核对。若本机没有显示该端的会话，请在源主机的 Orca 中查看。不要只凭工作树名或 Agent 类型判断。
 
+## 项目中的工作树
+
+只有空闲工作树的项目默认只显示箭头和项目名。点一次项目名即可查看工作树，再点一次收起。混合项目默认展示未完成 Issue、运行中和待确认的未关联工作树。点项目名右侧的分支图标，可以单独展开或收起其余工作树。已完成 Issue 保持独立折叠，「已完成」筛选直接列出已完成的 Issue。原有的展开未关联工作区设置仍可选择默认展开。
+
+工作树已经关联 Issue 时只显示在相应 Issue 内。没有可靠仓库标识的工作树和文件夹工作区放入「其他项目」，不按名称或分支推断关联。
+
+列表、搜索和统计会跳过 Orca 在 `~/.orca/bots/<目录名>` 下专为 Bot 建立的文件夹。普通同名项目、真实 Issue 和有 Bot 参与的开发工作树及其 Agent 仍会显示。旧配对快照中只有名称的文件夹需等原主机核实后才显示。若未能核实，主机提示覆盖不完整。
+
+点击分支图标所在行查看 Agent、分支和已登记的 PR。相同名称会显示项目、主机和本机路径末段。配对端不提供真实路径，使用分支及匿名标识末段辅助区分。只有有效本机工作树提供「打开工作树」，远端仅供查看。Agent 数分别标注当前和过期记录。仅有工作树状态时不虚增 Agent 数。过期状态仍显示在对应工作树行。
+
+项目和主机筛选同时作用于两类条目。「进行中」会另列有有效运行中 Agent 的未关联工作树，不计入顶部 Issue 数。其他交付状态仅展示 Issue。搜索会暂时展开命中的项目和工作树，清空后恢复。
+
 ## 查找会话
 
-输入产品名、会话原名或精简后的显示名，面板会展开匹配的项目、Issue 和过期分组，标记命中行并显示匹配数。命中已完成 Issue 下的会话时也会展开「已完成」。项目和状态筛选仍生效。搜索期间可手动折叠，清空搜索会恢复此前的状态。也支持工作树名、分支名和已关联的 PR 编号。
+输入产品名、会话原名或精简后的显示名，面板会展开匹配的项目和 Issue，标记命中行并显示匹配数。命中已完成 Issue 下的会话时也会展开「已完成」。项目和状态筛选仍生效。搜索期间可手动折叠，清空搜索会恢复此前的状态。也支持工作树名、分支名和已关联的 PR 编号。
 
 | 输入 | 匹配范围 |
 | --- | --- |
 | `#42` | 精确匹配 Issue 编号 42 |
-| `PR #42` | 精确匹配已关联的 PR 编号 42 |
+| `PR #42` | 精确匹配 Issue 或工作树已登记的 PR 编号 42 |
 | `is:waiting` | 正在等待输入或受阻的有效会话 |
 | `is:stale` | 过期会话 |
 | 普通文本 | 仓库、Issue 标题、分支、工作树、产品名、任务或会话名 |
 
-文本搜索时可打开「仅看匹配会话」。使用全部项目和全部状态时，匹配的未归属工作树与未绑定会话单独展示，均不增加 Issue 数量。长列表提供「上一页」和「下一页」，匹配总数涵盖所有页面。修改筛选条件会重置页码。
+文本搜索时可打开「仅看匹配会话」。未绑定工作区的会话仅在全部主机、全部项目和全部状态下单独展示，不增加 Issue 数量。长列表提供「上一页」和「下一页」，匹配总数涵盖所有页面。修改筛选条件会重置页码。
 
-会话行按 Orca 返回的 Agent 类型显示 14px 的[产品图标](../assets/agents/NOTICE.md)，保留产品名和会话名。Codex 等单色图标随深浅主题切换，Antigravity 和 Claude Code 等彩色图标保留原色。缺图或类型未收录时显示通用机器人。普通终端、工作树状态和类型缺失的记录分别使用终端、活动和信息图标。新会话缺少产品类型时，插件会按工作树补查，必须能唯一匹配会话和终端。仅有标题时不会推测产品类型。同名会话优先补充任务名，其次使用工作树名，仍然相同时附加序号。过期分组中的时间表示最近一次观测。
+会话行按 Orca 返回的 Agent 类型显示 14px 的[产品图标](../assets/agents/NOTICE.md)，保留产品名和会话名。Codex 等单色图标随深浅主题切换，Antigravity 和 Claude Code 等彩色图标保留原色。缺图或类型未收录时显示通用机器人。普通终端、工作树状态和类型缺失的记录分别使用终端、活动和信息图标。新会话缺少产品类型时，插件会按工作树补查，必须能唯一匹配会话和终端。仅有标题时不会推测产品类型。同名会话优先补充任务名，其次使用工作树名，仍然相同时附加序号。过期会话和当前会话同列，状态列显示「已过期」，详情中可查看最近观测时间。
 
 ## 定位、详情与移除
 
-- 在 Issue 卡片中，点击可定位的会话行或行尾空心准星，核验成功后直接切换到原会话。等待输入或受阻时可以回原对话，面板不会代为答复。
+- 展开 Issue 卡片或未关联工作树后，本机 Agent 行右侧依次显示定位（需要核实时改为重新检测）、详情和垃圾桶。名称过长会截断，点击详情可查看全名。对当前会话，运行中、待确认、身份或数据不完整时垃圾桶变灰，详情会解释原因。配对端只提供只读详情。
+- 点击可定位的会话行或行尾空心准星，核验成功后直接切换到原会话。等待输入或受阻时可以回原对话，面板不会代为答复。
 - 悬停或用键盘聚焦详情、重新检测和垃圾桶图标可查看操作提示。点「详情」可展开或收起原名、分支和最近观测时间。无法定位时，点击行主体也只展开或收起详情。
 - 定位空闲会话时会额外核对原终端、回合开始时间和空闲状态。无法确认时请重新检测。回合结束并不代表终端已关闭或 Issue 已完成。
-- 单击行尾垃圾桶，核验成功后立即移除这一条监控记录，保留终端和 Orca 历史。同一会话关联多个 Issue 时，会同步更新这些卡片。新回合开始后会话会再次出现。
-- 点击移除提示中的「撤销」可恢复最近一次单条移除。原卡片被搜索或筛选隐藏时，提示移到结果上方。关闭提示、再次单条移除或重载面板后，旧入口失效。撤销会重新核验原记录，拒绝覆盖新回合。恢复旧记录不会占用已复用的窗格。
-- 普通跳转要求唯一匹配的会话和终端。原会话迁移到另一个终端后可以跟随，身份不明确时改用工作树入口。
-- 过期记录可以重新检测。已结束的历史回合和窗格已复用的旧会话仅提供详情和移除记录。数据不全时请查看顶部数据源状态并刷新。身份无法确认时请到工作树核对。定位和移除都会先复核目标。
-- 「清理过期记录」仍需确认，且只对当前 Issue 下全部可核实的过期记录开放。搜索只命中其中一部分或需要翻页时不展示批量入口。任何目标发生变化、恢复活动或宿主查询失败时整批保留。目标证据不完整会取消待确认的清理操作，恢复后需要重新选择。
-- 如果只有无关远端主机未返回，CLI 与 Host 的本地身份和路径必须唯一对应。操作时再次读取工作树与 Agent 列表并核对身份。列表截断、路径变化或来源不明确时仍会阻止清理。
+- Agent 垃圾桶和工作树垃圾桶分别显示各自的目标与影响。当前宿主无法按会话及回合原子关闭独立终端，插件也没有关闭权限。即使是空闲 Agent，「关闭并移除」也保持禁用。运行中、待确认、身份不明和复用窗格受保护。
+- 本机 Issue 和未关联工作树的已过期行，点垃圾桶立即清除单条监控记录，保留终端、历史对话、工作树和分支。无需先重检或确认，即使旧窗格已复用或会话标识丢失也可清除。插件只比对本机工作树、记录键和版本，不请求终端。仍在活动但因采集失败暂时失去状态的行受保护。
+- 点「撤销」可恢复最近清除的一条记录。新活动占用同一记录键时无法覆盖，恢复旧行也不会改变当前窗格。下一次清除或插件重启后旧撤销失效。缓存写入失败时面板会提示。
+- 本机 Git 工作树的垃圾桶展示目录、分支和会话影响。当前插件接口不能保证主工作区、未保存文件、运行中及待确认任务的保护，删除按钮禁用。不会调用 CLI 强删、停止任务或删除分支。主机未识别及配对端保持只读。
 
 ## Host API and safety limits
 
@@ -73,4 +84,10 @@ Orca Host API 1.10 supports workspace-specific `agents.list`. Selecting an idle 
 
 The host's `terminal.close` requires `terminal:send`, can stop a running process, and takes only a terminal ID. It cannot atomically verify the expected session and turn. The monitor uses only `terminal.focus` under the existing `workspace:write` grant.
 
-Click the trash icon once to remove just the selected record. **Undo** is available for the latest single removal until you dismiss the notice, remove another record or reload the panel. The worker keeps that record in memory and verifies its identity again before restoring it. A restored historical row cannot take over a reused terminal. Bulk cleanup requires confirmation. The monitor retains up to 200 dismissed turn identifiers (session key, workspace, terminal, turn start) in its existing cache. An identified, dismissed turn and older observations of that session stay hidden across refreshes and restarts. New activity reappears. The monitor checks all selected records before clearing any. If only unrelated remote hosts were omitted, the local workspace ID or Orca identity alias and the path must match uniquely. The monitor rechecks the live workspace and agents before removal. Missing evidence cancels pending removal. Bulk cleanup is unavailable if filtering or paging hides any stale rows in that Issue.
+Worktree removal is unavailable through the Host API. CLI removal can stop sessions before reporting failure. The monitor does not invoke it. Agent and worktree deletion previews cannot execute those actions. For expired local rows the trash icon clears a single monitor record immediately. It checks the local record revision without querying the terminal. Pane reuse or a missing session ID does not block cleanup. Undo never takes ownership of a reused pane or replaces a new record.
+
+## Local isolation checks / 本机隔离验证
+
+The normal entry point registers no execution handler for the trash previews. An isolated development run may inject a short-lived adapter at worker activation for a single disposable local Git worktree. No setting, cached snapshot, title or path can grant this access. An adapter must independently verify the exact local runtime, checkout instance, Git safety, session, terminal incarnation, idle turn and exit or removal. The panel only submits the selected row and a single-use confirmation. Treat ambiguous results as locked until independently verified.
+
+本机隔离验证沿用常规列表的垃圾桶。仅当开发实例临时绑定专用测试对象时，才显示隔离标识并允许单独确认。关闭终端和移除工作树都不可撤销。核实原终端退出后，清除对应监控行，保留同回合的防重现标记。核实工作树移除后，释放该实例的对应标记。若操作已经核实但缓存回读异常，显示缓存未核实并停止后续执行。过期记录的「仅清除记录」和撤销仍走独立流程。常规入口不加载执行器，不保存验证资格。

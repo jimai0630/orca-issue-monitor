@@ -1,26 +1,68 @@
 import {
-  atom, Box, Button, Collapsible, env, IconButton, Image, Input, List, ListItem, plugin,
+  atom, Box, Button, env, IconButton, Image, Input, List, ListItem, plugin,
   read, RelativeTime, Row, set, Stack, Text, Toolbar, type IconName
 } from 'orca'
+import { findAgentScope, type AgentScope } from './domain/agent-scope'
 import { hostLabel } from './host-view'
 import { localTarget, sharedTerminal, REMOTE_FRESH_MS } from './domain/hosts'
 import { pageOf } from './pagination'
 import { artworkDirectory, productArtwork } from './domain/agent-artwork'
 import {
-  agentStatus, agentTarget, canCleanRecords, compactAgentName, hasCompleteHost, hasLiveIdentity,
-  isEndedTurn, isRemovable, isStale, isTerminal, providerName
+  agentStatus, agentTarget, canDismissRecord, compactAgentName, hasCompleteHost, hasLiveIdentity,
+  isEndedTurn, isStale, isTerminal, providerName
 } from './domain/agent-display'
 import type { Messages } from './i18n'
 import type {
-  AgentActionReply, AgentActionRequest, AgentActionResult, AgentRecord, IssueGroup, MonitorSnapshot,
-  NavigateRequest, SessionComparison, UndoRemovalResult
+  IsolationRequest, IsolationReply, AgentActionReply, AgentActionRequest, AgentActionResult, AgentRecord, IssueGroup, MonitorSnapshot,
+  NavigateRequest, SessionComparison, UndoRemovalResult, WorktreeSummary, UnassignedWorkspace
 } from './protocol'
 
 type Selection = Omit<AgentActionRequest, 'action' | 'confirmed'> & {
-  step: 'detail' | 'clean-stale'
+  step: 'detail' | 'delete'
   comparison?: { at: number; result: SessionComparison; attempt: number }
 }
 const selection = atom<Selection | null>(null)
+const prepared = atom<IsolationRequest | null>(null)
+const trialResult = atom<Exclude<IsolationReply['status'], 'prepared'> | null>(null)
+
+export function isolationNotice(snapshot: MonitorSnapshot | null, m: Messages) {
+  if (!snapshot?.isolation) return null
+  const result = read(trialResult)
+  const ok = result === 'closed' || result === 'deleted'
+  return <Text size="xs" tone={ok ? 'success' : 'warning'}>
+    {[m.agent.trial.title, result && m.agent.trial[result]].filter(Boolean).join(' · ')}
+  </Text>
+}
+
+async function trialAction(request: IsolationRequest) {
+  if (read(busy)) return
+  if (request.stage === 'confirm' && request !== read(prepared)) return
+  set(prepared, null)
+  set(trialResult, null)
+  set(busy, true)
+  try {
+    const reply = await plugin.request('issues.isolation', request)
+    if (request.stage === 'prepare' && reply.status === 'prepared') {
+      if (request.sessionKey ? read(selection)?.targets[0]?.sessionKey !== request.sessionKey : !read(treePrompt)) return
+      set(prepared, { ...request, stage: 'confirm', nonce: reply.nonce })
+    } else {
+      dismissAgentSelection()
+      set(trialResult, reply.status === 'prepared' ? 'unknown' : reply.status)
+    }
+  } catch {
+    dismissAgentSelection()
+    set(trialResult, 'unknown')
+  } finally { set(busy, false) }
+}
+
+function confirmTrial(scope: string, workspaceId: string, key: string | null, m: Messages) {
+  const req = read(prepared)
+  if (!req || req.scope !== scope || req.workspaceId !== workspaceId || req.sessionKey !== key) return null
+  return <Button key="trial-confirm" size="xs" tone="danger" disabled={read(busy)}
+    onPress={() => trialAction(req)}>{key ? m.agent.trial.agent : m.agent.trial.tree}</Button>
+}
+
+const treePrompt = atom<string | null>(null)
 const busy = atom(false)
 const feedback = atom<{ issueKey: string; result: AgentActionResult } | null>(null)
 
@@ -28,32 +70,45 @@ const removal = atom<{
   undoId: string
   issueKey: string
   name: string
+  cacheWarning?: boolean
   error?: Exclude<UndoRemovalResult, 'restored'>
 } | null>(null)
 
+function cancelTrial() {
+  const req = read(prepared)
+  set(prepared, null)
+  if (req) void plugin.request('issues.isolation', { ...req, stage: 'cancel' }).catch(() => {})
+}
+
 export function dismissAgentSelection() {
+  cancelTrial()
+  set(treePrompt, null)
   set(selection, null)
   set(feedback, null)
 }
 
 // A confirmation interrupted by partial data must not reappear when discovery recovers.
 export function reconcileAgentSelection(snapshot: MonitorSnapshot) {
+  if (read(prepared)) dismissAgentSelection()
   const current = read(selection)
-  if (!current || read(busy)) return
-  const issue = snapshot.issues.find((item) => item.canonicalKey === current.issueKey)
+  if (!current) return
+  if (current.step !== 'detail') {
+    set(selection, null)
+    return
+  }
+  const issue = findAgentScope(snapshot, current.issueKey)
   if (!issue || !current.targets.every((ref) =>
     issue.agents.some((a) => a.sessionKey === ref.sessionKey && agentTarget(a).revision === ref.revision)
   )) {
     set(selection, null)
-  } else if (current.step !== 'detail' && !canCleanRecords(snapshot, issue, issue.agents.filter(a =>
-    current.targets.some(ref => ref.sessionKey === a.sessionKey)))) {
-    set(selection, null)
   }
 }
 
-function choose(issue: IssueGroup, agents: AgentRecord[], step: Selection['step']) {
+function choose(issue: AgentScope, agents: AgentRecord[], step: Selection['step']) {
   if (read(busy)) return
   set(feedback, null)
+  set(treePrompt, null)
+  cancelTrial()
   set(selection, { issueKey: issue.canonicalKey, targets: agents.map(agentTarget), step })
 }
 
@@ -63,17 +118,18 @@ async function performAction(request: Omit<AgentActionRequest, 'confirmed'>, nam
   const current = read(selection)
   let result: AgentActionReply
   try {
-    result = await plugin.request('issues.agentAction', { ...request, confirmed: true })
+    result = await plugin.request('issues.agentAction', { ...request, confirmed: request.action === 'locate-to-close' })
   } catch {
     result = 'unavailable'
   } finally {
     set(busy, false)
   }
   if (read(selection) === current) set(selection, null)
-  if (typeof result === 'object') {
-    set(removal, { issueKey: request.issueKey, undoId: result.undoId, name })
-  } else if (result !== 'located') {
-    set(feedback, { issueKey: request.issueKey, result })
+  if (request.action === 'dismiss-stale' && typeof result === 'object' && result?.status === 'removed' && result.undoId) {
+    set(removal, { issueKey: request.issueKey, undoId: result.undoId, name, cacheWarning: result.cacheWarning })
+  } else if (request.action !== 'locate-to-close' || result !== 'located') {
+    set(feedback, { issueKey: request.issueKey,
+      result: result === 'changed' || result === 'incomplete' ? result : 'unavailable' })
   }
 }
 
@@ -86,12 +142,14 @@ export function createRemovalNotice(m: Messages, refreshing: boolean) {
     if (!saved || placed || (issueKey && saved.issueKey !== issueKey)) return null
     placed = true
     const pending = refreshing || read(busy)
-    const retry = saved.error !== 'expired' && saved.error !== 'changed'
+    const restored = saved.error === 'restoredUncached'
+    const retry = !restored && saved.error !== 'expired' && saved.error !== 'changed'
     return (
       <Box paddingX="xs" radius="sm" background="muted" gap="xs">
         <Row gap="xs" align="center">
           <Box grow minWidth={0}>
-            <Text size="xs" truncate>{m.agent.removedOne + ' · ' + saved.name}</Text>
+            <Text size="xs" truncate>{saved.name}</Text>
+            {!restored ? <Text size="xs" muted>{m.agent.removedOne}</Text> : null}
           </Box>
           {retry ? (
             <Button key="undo-removal" size="xs" variant="ghost" tone="accent" disabled={pending}
@@ -113,6 +171,7 @@ export function createRemovalNotice(m: Messages, refreshing: boolean) {
           <IconButton icon="close" label={m.agent.hideUndo} size="xs" variant="ghost"
             disabled={pending} onPress={() => set(removal, null)} />
         </Row>
+        {saved.cacheWarning && !restored ? <Text size="xs" tone="warning">{m.agent.cacheWarning}</Text> : null}
         {saved.error ? <Text size="xs" tone="warning">{m.agent[saved.error]}</Text> : null}
       </Box>
     )
@@ -173,30 +232,46 @@ export function renderAgentStatus(agent: AgentRecord, m: Messages) {
       <Text size="xs" muted={muted} weight={muted ? 'regular' : 'medium'}>
         {m.agent.states[state]}
       </Text>
-      {state === 'stale' ? <Text size="xs" muted><RelativeTime at={agent.lastObservedAt} format="short" /></Text> : null}
     </Box>
   )
 }
 
-function renderBatchConfirmation(choice: Selection, m: Messages) {
-  if (choice.step !== 'clean-stale') return null
-  return (
-    <Box gap="xs" padding="xs" border radius="sm">
-      <Text size="xs" weight="medium">{m.agent.confirmCount(choice.targets.length)}</Text>
-      <Text size="xs">{m.agent.localOnly}</Text>
-      <Row wrap gap="xs">
-        <Button size="xs" variant="outline" disabled={read(busy)} onPress={() => set(selection, null)}>
-          {m.cancel}
-        </Button>
-        <Button size="xs" disabled={read(busy)} onPress={() => {
-          if (read(selection) !== choice) return
-          return performAction({ action: 'clean-stale', issueKey: choice.issueKey, targets: choice.targets })
-        }}>
-          {m.agent.confirmRemove}
-        </Button>
-      </Row>
-    </Box>
-  )
+// The Host API has no guarded worktree removal operation. Show the exact
+// target and consequences, never substitute a shell command or force removal.
+export function treeDeletion(tree: WorktreeSummary | UnassignedWorkspace, scope: string, m: Messages, snap: MonitorSnapshot) {
+  if (tree.hostId !== 'local' || tree.kind !== 'worktree' || tree.workspaceId.startsWith('paired:')) return null
+  const key = JSON.stringify([scope, tree.workspaceId, tree.path, tree.branch])
+  const open = read(treePrompt) === key
+  const live = tree.agents.filter(a => !isStale(a))
+  const blocked = live.some(a => ['running', 'waiting'].includes(agentStatus(a)))
+  const trial = !tree.stale && snap.isolation?.workspaceId === tree.workspaceId ? snap.isolation : null
+  const occupied = blocked || tree.agents.some(a => !a.sessionKey.startsWith('ws-status:'))
+  const dismiss = dismissAgentSelection
+  return {
+    button: <IconButton key={'delete-tree:' + tree.workspaceId} label={m.agent.deleteTree + ' · ' + tree.name.slice(0, 200)}
+      icon="delete" tooltip={m.agent.deleteTree} variant="outline" size="xs" disabled={read(busy)}
+      onPress={() => {
+        dismissAgentSelection()
+        if (open) return
+        set(treePrompt, key)
+        if (trial && !occupied) return trialAction({ stage: 'prepare', scope, workspaceId: tree.workspaceId,
+          instance: trial.instance, sessionKey: null, nonce: '' })
+      }} />,
+    prompt: open ? (
+      <Box padding="sm" gap="xs" border radius="sm">
+        <Text size="sm" weight="semibold">{m.agent.deleteTree + ' · ' + tree.name}</Text>
+        <Text size="xs">{[m.host.local, tree.projectName, trial ? tree.name : tree.path, tree.branch, trial?.instance.slice(-8)].filter(Boolean).join(' · ')}</Text>
+        <Text size="xs">{m.host.agents(live.filter(a => !a.sessionKey.startsWith('ws-status:')).length) + ' · ' + m.agent.treeImpact}</Text>
+        {blocked ? <Text size="xs" tone="warning">{m.agent.treeBusy}</Text> : null}
+        <Text size="xs" muted>{trial ? occupied ? m.agent.trial.sessions : m.agent.trial.warning : m.agent.treeBlocked}</Text>
+        <Row wrap gap="xs">
+          <Button size="xs" variant="outline" onPress={dismiss}>{m.cancel}</Button>
+          {trial && !occupied ? confirmTrial(scope, tree.workspaceId, null, m) :
+            <Button size="xs" disabled>{m.agent.deleteTree}</Button>}
+        </Row>
+      </Box>
+    ) : null
+  }
 }
 
 function staleReason(agent: AgentRecord, m: Messages) {
@@ -240,7 +315,7 @@ function remoteDetails(issue: IssueGroup, agent: AgentRecord, snap: MonitorSnaps
   )
 }
 
-function renderDetails(issue: IssueGroup, agent: AgentRecord, m: Messages) {
+function renderDetails(issue: AgentScope, agent: AgentRecord, m: Messages) {
   const wt = issue.worktrees.find((w) => w.workspaceId === agent.workspaceId)
   const { type } = identity(agent, m)
   return (
@@ -259,22 +334,20 @@ function renderDetails(issue: IssueGroup, agent: AgentRecord, m: Messages) {
 }
 
 export function renderAgentRows(
-  issue: IssueGroup, snap: MonitorSnapshot, m: Messages,
+  issue: AgentScope, snap: MonitorSnapshot, m: Messages,
   navigate: (request: NavigateRequest) => Promise<void>, recheck: () => Promise<void>,
   view: {
     matches?: ReadonlySet<string>
     onlyMatches: boolean
     remote?: string
-    staleView: { open: boolean; onChange: (open: boolean) => void }
     refreshing: boolean
   }
 ) {
+  const linked = 'number' in issue ? issue : undefined
   const visible = view.onlyMatches ? issue.agents.filter(a => view.matches?.has(a.sessionKey)) : issue.agents
-  const active = visible.filter(a => !isStale(a))
-  const old = visible.filter(isStale)
   const pageKey = view.remote ? JSON.stringify([view.remote, issue.canonicalKey]) : issue.canonicalKey
   // Group visible rows within the existing page budget, including worktrees without sessions.
-  function byWorktree(agents: AgentRecord[], includeEmpty: boolean) {
+  function byWorktree(agents: AgentRecord[]) {
     const rows = new Map<string, AgentRecord[]>()
     for (const a of agents) {
       const id = a.workspaceId ?? ''
@@ -282,33 +355,32 @@ export function renderAgentRows(
       list.push(a)
       rows.set(id, list)
     }
-    if (includeEmpty && !view.onlyMatches) {
+    if (!view.onlyMatches) {
       for (const tree of issue.worktrees) {
         if (!issue.agents.some(a => a.workspaceId === tree.workspaceId)) rows.set(tree.workspaceId, [])
       }
     }
     return Array.from(rows, ([id, items]) => {
       const tree = issue.worktrees.find(w => w.workspaceId === id)
+      const deletion = linked && tree ? treeDeletion(tree, issue.canonicalKey, m, snap) : null
       return (
         <Stack key={id} gap="xs">
-          {tree && issue.worktrees.length > 1 ? (
-            <Text muted size="xs" truncate>{tree.name}</Text>
+          {linked && tree ? (
+            <Row align="center" gap="xs">
+              <Text size="xs" weight="semibold">{hostLabel(view.remote ?? 'local', snap.sourceHealth.hosts ?? [], m)}</Text>
+              <Box grow minWidth={0}><Text muted size="xs" truncate>{tree.name}</Text></Box>
+              {view.remote ? <Text size="xs" muted>{m.host.readOnly}</Text> : deletion?.button ?? null}
+            </Row>
           ) : null}
+          {deletion?.prompt ?? null}
+          {!items.length ? <Text size="xs" muted>{m.agent.noSessions}</Text> : null}
           {items.map(row)}
         </Stack>
       )
     })
   }
-  const livePage = pageOf('live:' + pageKey, active, 12, m, dismissAgentSelection)
-  const stalePage = pageOf('stale:' + pageKey, old, 12, m, dismissAgentSelection)
+  const page = pageOf('agents:' + pageKey, visible, 12, m, dismissAgentSelection)
   const hostReady = !view.remote && hasCompleteHost(snap) && !issue.stale
-  const completeGroup = canCleanRecords(snap, issue, old)
-  const health = snap.sourceHealth
-  const reason = health.cliTruncated || health.hostTruncated ? m.agent.truncated :
-    health.omittedHosts.length ? m.agent.omitted(health.omittedHosts.length) : ''
-  const canBatch = !view.remote && completeGroup && old.length > 1 && !stalePage.controls &&
-    old.length === issue.agents.filter(isStale).length &&
-    old.every((agent) => isRemovable(agent) && (!view.matches || view.matches.has(agent.sessionKey)))
   const selected = read(selection)
   const choice = selected?.issueKey === issue.canonicalKey ? selected : null
   const notice = read(feedback)
@@ -322,7 +394,7 @@ export function renderAgentRows(
 
   const similar = new Map<string, AgentRecord[]>()
   const nameKey = (a: AgentRecord) => {
-    const { prefix, title } = identity(a, m, issue)
+    const { prefix, title } = identity(a, m, linked)
     return JSON.stringify([isStale(a), prefix + title])
   }
   for (const a of issue.agents) {
@@ -342,7 +414,7 @@ export function renderAgentRows(
   }
 
   function row(agent: AgentRecord) {
-    const { icon, label, name } = renderAgentIdentity(agent, m, snap, issue, suffix(agent))
+    const { icon, label, name } = renderAgentIdentity(agent, m, snap, linked, suffix(agent))
     const stale = isStale(agent)
     const waiting = agent.activityState === 'waiting' || agent.activityState === 'blocked'
     // A done turn can still have a live terminal. Only offline history with a
@@ -354,9 +426,16 @@ export function renderAgentRows(
     const canLocate = hostReady && localTarget(issue, agent) && hasLiveIdentity(agent) &&
       !sharedTerminal(snap, agent.terminalId) && (idleTurn || (agent.rawState !== 'done' && agent.activityState !== 'idle'))
     const canRecheck = !view.remote && !agent.paneReused && !finished && !canLocate
-    const removable = !view.remote && isRemovable(agent)
-    const canRemove = removable && canCleanRecords(snap, issue, [agent])
-    const details = choice?.step === 'detail' && choice.targets[0]?.sessionKey === agent.sessionKey
+    const dismissible = stale && !view.remote && canDismissRecord(issue, agent)
+    const protectedTurn = !stale && (waiting || agent.activityState === 'working')
+    const identityReason = !stale && agent.sessionId?.trim() && !agent.terminalId?.trim()
+      ? m.agent.noTerminal : m.agent.noIdentity
+    const removalReason = protectedTurn ? m.agent.protectedTurn : stale ? m.agent.cleanupPaused : identityReason
+    const allowPreview = !view.remote && idleTurn && canLocate
+    const trial = idleTurn && canLocate && snap.isolation?.workspaceId === agent.workspaceId &&
+      snap.isolation?.sessions.includes(agent.sessionKey) ? snap.isolation : null
+    const step = choice?.targets[0]?.sessionKey === agent.sessionKey ? choice.step : undefined
+    const details = step === 'detail'
     const toggleDetails = () => details ? dismissAgentSelection() : choose(issue, [agent], 'detail')
     const locate = async () => {
       if (!canLocate || read(busy) || view.refreshing) return
@@ -374,14 +453,26 @@ export function renderAgentRows(
         set(busy, false)
       }
     }
-    const rowName = stale ? (finished ? m.agent.finished : m.agent.stale) + ' · ' + name : name
+    const remove = async () => {
+      if (read(busy) || view.refreshing) return
+      if (dismissible) {
+        dismissAgentSelection()
+        return performAction({ action: 'dismiss-stale', issueKey: issue.canonicalKey, targets: [agentTarget(agent)] }, name)
+      }
+      if (!allowPreview) return
+      if (step && step !== 'detail') return dismissAgentSelection()
+      choose(issue, [agent], 'delete')
+      if (trial) return trialAction({ stage: 'prepare', scope: issue.canonicalKey,
+        workspaceId: trial.workspaceId, instance: trial.instance, sessionKey: agent.sessionKey, nonce: '' })
+    }
+    const rowName = stale ? (finished ? m.agent.finished : m.agent.states.stale) + ' · ' + name : name
     const primary = view.remote ? m.agent.findRemote : canLocate ? (waiting ? m.agent.conversation : m.agent.locate) : m.agent.detail
     // Reserve three 24px slots. Focus and recheck are exclusive. Details stay
     // in the middle and removal stays on the right as the session changes.
-    const alignActions = canLocate || canRecheck ? 'start' : canRemove ? 'end' : 'center'
-    const shortcut = (key: string, symbol: IconName, action: string, press: () => unknown) => (
+    const alignActions = canLocate || canRecheck ? 'start' : 'end'
+    const shortcut = (key: string, symbol: IconName, action: string, press: () => unknown, disabled = false) => (
       <IconButton key={key + ':' + agent.sessionKey} size="xs" icon={symbol} variant="ghost"
-        label={action + ' · ' + rowName} disabled={pending} onPress={press} />
+        label={Array.from(action + ' · ' + rowName).slice(0, 245).join('')} tooltip={action} disabled={pending || disabled} onPress={press} />
     )
     return (
       <Stack key={agent.sessionKey} gap="xs">
@@ -417,29 +508,41 @@ export function renderAgentRows(
               ) : null}
               {canRecheck ? shortcut('recheck', 'refresh', m.agent.verify, refresh) : null}
               {shortcut('detail', 'info', details ? m.agent.hideDetail : view.remote ? m.agent.findRemote : m.agent.detail, toggleDetails)}
-              {canRemove ? shortcut('remove', 'delete', agent.paneReused ? m.agent.removeOld : m.agent.remove, () => {
-                if (read(busy) || view.refreshing) return
-                dismissAgentSelection()
-                return performAction({
-                  action: 'remove', issueKey: issue.canonicalKey, targets: [agentTarget(agent)]
-                }, name)
-              }) : null}
+              {!view.remote ? shortcut('remove', 'delete',
+                dismissible ? m.agent.clearRecord : trial ? m.agent.deleteAgent + ' ' + agent.sessionId!.slice(-6) :
+                  allowPreview ? m.agent.deleteAgent : removalReason,
+                remove, !allowPreview && !dismissible) : null}
             </Toolbar>
           </Box>
         </Box>
+        {step === 'delete' && allowPreview && choice ? (
+          <Box padding="sm" border radius="sm" gap="xs">
+            <Text size="xs" weight="semibold">{[m.host.local, issue.worktrees.find(w => w.workspaceId === agent.workspaceId)?.name, name, trial && agent.sessionId!.slice(-6)].filter(Boolean).join(' · ')}</Text>
+            <Text size="xs">{m.agent.closeImpact}</Text>
+            <Text size="xs" tone="warning">{trial ? m.agent.trial.warning : m.agent.blockedClose}</Text>
+            <Row gap="xs" wrap>
+              <Button size="xs" variant="outline" onPress={dismissAgentSelection}>{m.cancel}</Button>
+              {trial ? confirmTrial(issue.canonicalKey, trial.workspaceId, agent.sessionKey, m) :
+                <Button size="xs" disabled>{m.agent.closeAction}</Button>}
+            </Row>
+          </Box>
+        ) : null}
         {details ? (
           <Box padding="xs" gap="xs" background="muted" radius="sm">
             {finished ? <Text size="xs" muted>{m.agent.ended}</Text> :
               stale && !view.remote ? <Text size="xs" tone="warning">{staleReason(agent, m)}</Text> : null}
-            {!view.remote && ((!stale && !canLocate) || (stale && !agent.live && !removable)) ? (
-              <Text size="xs" muted>{m.agent.noIdentity}</Text>
+            {!view.remote && !stale && !canLocate && protectedTurn ? (
+              <Text size="xs" muted>{identityReason}</Text>
             ) : null}
-            {view.remote && agent.remoteHostId === view.remote && choice ? remoteDetails(issue, agent, snap, m, choice) : null}
+            {view.remote && linked && agent.remoteHostId === view.remote && choice
+              ? remoteDetails(linked, agent, snap, m, choice)
+              : view.remote ? <Text size="xs" muted>{m.agent.remoteGuide}</Text> : null}
+            {dismissible ? <Text size="xs" muted>{m.agent.clearRecord}</Text> : null}
             {renderDetails(issue, agent, m)}
-            {removable && !canRemove ? (
-              <Text size="xs" muted>{reason}{agent.paneReused ? m.agent.refreshFromTop : m.agent.cleanupPaused}</Text>
+            {!view.remote && !allowPreview && !dismissible && !agent.paneReused ? (
+              <Text size="xs" muted>{removalReason}</Text>
             ) : null}
-            {!view.remote && !stale && !canLocate && agent.workspaceId && !agent.detached ? (
+            {linked && !view.remote && !stale && !canLocate && agent.workspaceId && !agent.detached ? (
               <Button size="xs" variant="outline" onPress={() => {
                 dismissAgentSelection()
                 return navigate({ workspaceId: agent.workspaceId, preferWorkspaceOnly: true })
@@ -456,25 +559,8 @@ export function renderAgentRows(
       {view.matches?.size ? (
         <Text size="xs" tone="accent" weight="medium">{m.agent.matches(view.matches.size)}</Text>
       ) : null}
-      {byWorktree(livePage.items, true)}
-      {livePage.controls}
-      {old.length > 0 ? (
-        <Collapsible title={`${m.agent.stale} (${old.length})`}
-          open={view.staleView.open} onChange={view.staleView.onChange}>
-          {view.staleView.open ? (
-            <Stack gap="xs">
-              {byWorktree(stalePage.items, false)}
-              {stalePage.controls}
-              {canBatch && choice?.step === 'clean-stale' ? renderBatchConfirmation(choice, m) :
-                canBatch && !choice ? (
-                  <Button size="xs" variant="outline" disabled={pending}
-                    onPress={() => choose(issue, old, 'clean-stale')}>{m.agent.clear}</Button>
-                ) : null}
-              {!completeGroup && !choice ? <Text size="xs" muted>{reason}{m.agent.cleanupPaused}</Text> : null}
-            </Stack>
-          ) : null}
-        </Collapsible>
-      ) : null}
+      {byWorktree(page.items)}
+      {page.controls}
       {!view.remote && notice?.issueKey === issue.canonicalKey ? (
         <Row align="center" gap="xs">
           <Box grow minWidth={0}><Text size="xs">{m.agent[notice.result]}</Text></Box>
