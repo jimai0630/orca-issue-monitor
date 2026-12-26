@@ -1634,6 +1634,30 @@ test('opening status or managing settings never toggles sync and only the explic
   assert.deepEqual(panel.warnings, [])
 })
 
+test('a late refresh response cannot roll a live Agent and its Issue out of the active filter', async () => {
+  const old = buildSnapshot()
+  const current = runningPartialSnapshot()
+  let push!: Promise<void>
+  panel = await mount(panelModule, { locale: 'en-US', theme: 'dark', host: mockHost({ requests: {
+    'issues.snapshot': () => old,
+    'issues.refresh': async () => {
+      // A push can arrive while the host is still saving the refresh, even in the same millisecond.
+      push = panel!.post('issues.updated', current)
+      return old
+    }
+  } }) })
+  await panel.press({ testId: 'filter:progress' })
+  assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
+  await panel.press({ testId: 'query:refresh' })
+  await push
+  assert.ok(panel.find({ testId: 'filter:progress', text: /Active\s*1/ }))
+  assert.ok(panel.find({ testId: 'repo:acme/beta' }))
+  assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*Running/ }))
+  await panel.post('issues.updated', old)
+  assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
+  assert.deepEqual(panel.errors, [])
+})
+
 test('only a failed sync badges refresh, which remains actionable and clears on recovery', async () => {
   const snap = buildSnapshot()
   let attempts = 0

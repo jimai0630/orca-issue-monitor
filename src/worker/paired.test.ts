@@ -276,6 +276,56 @@ test('paired waiting wins once, incomplete refresh keeps history and local clean
   } finally { await worker.deactivate() }
 })
 
+test('paired activity moves its Issue before a slow GitHub read finishes and the verified closure still wins', async () => {
+  let reads = 0
+  let entered!: () => void
+  let release!: () => void
+  const reading = new Promise<void>(resolve => { entered = resolve })
+  const paused = new Promise<void>(resolve => { release = resolve })
+  const host = mockHost({ settings: { enableCliDiscovery: true, enableGitHubSync: true }, results: {
+    'workspace.list': { workspaces: [], truncated: false }, 'project.list': { projects: [], truncated: false },
+    'agents.list': { agents: [] }, 'statusBar.update': { ok: true }
+  } })
+  const worker = await mountWorker({
+    default: orca => activateWithOptions(orca, {
+      now: () => now, cliDiscoverer: async () => ({ ...local, worktrees: [] }),
+      pairedReader: async input => collectPaired(input, id, '', () => now, async (_, __, kind) =>
+        kind === 'worktree' ? trees : { ...agents, rows: [{ ...remoteAgent, state: reads ? 'working' : 'waiting' }] }),
+      remoteGitHub: async () => new GitHubStatusClient({ now: () => now, executor: async () => {
+        if (++reads === 2) { entered(); await paused }
+        const repository = { i_42: { number: 42, state: reads === 1 ? 'OPEN' : 'CLOSED',
+          closedByPullRequestsReferences: { nodes: [] } } }
+        return { ok: true, stdout: JSON.stringify({ data: { repository } }), stderr: '' }
+      } })
+    }), deactivate
+  }, { host })
+  try {
+    const first = await worker.request('issues.snapshot')
+    assert.equal(first.attentionIssueCount, 1)
+    const refresh = worker.request('issues.refresh', { reason: 'panel-button' })
+    await reading
+    const live = await worker.request('issues.snapshot')
+    release()
+    const final = await refresh
+    assert.equal(live.issues[0].agents[0].activityState, 'working')
+    assert.equal(live.attentionIssueCount, 0)
+    assert.equal(live.workingIssueCount, 1)
+    assert.equal(live.issues[0].completed, false)
+    assert.deepEqual(worker.posts.at(-2)?.payload, live)
+    assert.equal(final.issues[0].completed, true)
+    assert.equal(final.workingIssueCount, 0)
+    assert.equal(reads, 2)
+    const before = worker.posts.length
+    await worker.request('issues.refresh', { reason: 'unchanged' })
+    assert.equal(worker.posts.length, before + 1)
+    assert.equal(reads, 3)
+    assert.deepEqual(host.callsOf('agents.list'), [])
+  } finally {
+    release()
+    await worker.deactivate()
+  }
+})
+
 test('a shared issue is queried once per identity, an unbound host fails closed and never reaches local gh', async () => {
   const remote: string[] = []
   const queries: string[] = []

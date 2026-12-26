@@ -8,7 +8,7 @@ import {
 import { activateWithOptions, deactivate } from './worker'
 import { agentStatus } from './domain/agent-display'
 import { ActivityTracker } from './domain/activity'
-import type { AgentRecord } from './protocol'
+import type { AgentRecord, MonitorSnapshot } from './protocol'
 
 const alpha = 'repo-alpha::/synthetic/wt/alpha-42-api'
 const beta = 'repo-beta::/synthetic/wt/beta-42'
@@ -199,6 +199,85 @@ test('a burst of new sessions fetches missing artwork metadata once for that wor
     assert.equal(current.filter(a => a.agentKind === 'claude' && a.activityState === 'blocked').length, 2)
     assert.ok(current.some(a => a.sessionId === 'sess-beta-42' && a.live))
   } finally { await worker.deactivate() }
+})
+
+test('an Agent event replaces the workspace fallback in its Issue and counts before the next refresh', async () => {
+  const { worker, host } = await start()
+  try {
+    host.respond('agents.list', ({ workspaceId }: { workspaceId: string }) => ({
+      agents: workspaceId === beta ? [] : agents[workspaceId] ?? []
+    }))
+    for (const [state, next] of [['permission', 'working'], ['working', 'done']] as const) {
+      host.respond('workspace.list', { workspaces: workspaces.map(w => w.id === beta
+        ? { ...w, status: { ...w.status, state } } : w), truncated: false })
+      const initial = await worker.request('issues.refresh', { reason: 'test' })
+      const fallback = initial.issues.find(i => i.repo === 'beta')!
+      assert.equal(fallback.primaryActivity, state === 'permission' ? 'waiting' : 'working')
+      const reads = host.callsOf('workspace.list').length
+      const event = { workspaceId: beta, paneKey: 'p',
+        terminalId: 'term-beta-42', sessionId: 'sess-beta-42', state: next }
+      await worker.emit('agent.status.changed', { ...event, receivedAt: base - 120_000 })
+      assert.deepEqual((await worker.request('issues.snapshot')).issues.find(i => i.repo === 'beta'), fallback)
+      await worker.emit('agent.status.changed', { ...event, receivedAt: next === 'working' ? base : base + 1 })
+      const snap = await worker.request('issues.snapshot')
+      const issue = snap.issues.find(i => i.repo === 'beta')!
+      assert.equal(issue.primaryActivity, next === 'working' ? 'working' : 'idle')
+      assert.deepEqual(issue.agents.map(a => a.sessionId), ['sess-beta-42'])
+      assert.equal(issue.worktrees[0].agents.length, 1)
+      assert.equal(issue.needsAttention, false)
+      assert.equal(snap.attentionIssueCount, 2)
+      assert.equal(snap.workingIssueCount, next === 'working' ? 1 : 0)
+      assert.equal(host.callsOf('workspace.list').length, reads)
+    }
+  } finally { await worker.deactivate() }
+})
+
+test('each change of Agent activity immediately moves the Issue and its counts together', async () => {
+  const { worker, host } = await start()
+  const before = host.callsOf('agents.list').length
+  let receivedAt = base
+  try {
+    for (const state of ['working', 'waiting', 'working', 'done'] as const) {
+      await worker.emit('agent.status.changed', { workspaceId: beta, sessionId: 'sess-beta-42',
+        terminalId: 'term-beta-42', paneKey: 'p', state, receivedAt: ++receivedAt })
+      const snap = worker.posts.at(-1)!.payload as MonitorSnapshot
+      const issue = snap.issues.find(i => i.repo === 'beta')!
+      assert.equal(issue.agents[0].rawState, state)
+      assert.equal(issue.needsAttention, state === 'waiting')
+      assert.equal(snap.attentionIssueCount, state === 'waiting' ? 3 : 2)
+      assert.equal(snap.workingIssueCount, state === 'working' ? 1 : 0)
+      assert.equal(issue.completed, false)
+    }
+    assert.equal(host.callsOf('agents.list').length, before)
+  } finally { await worker.deactivate() }
+})
+
+test('a refresh returns the latest Issue group when an event arrives during the cache write', async () => {
+  const { worker, host } = await start()
+  let release!: () => void
+  let entered!: () => void
+  const paused = new Promise<void>(resolve => { release = resolve })
+  const writing = new Promise<void>(resolve => { entered = resolve })
+  host.respond('storage.set', async () => {
+    entered()
+    await paused
+    return { ok: true }
+  })
+  try {
+    const pending = worker.request('issues.refresh', { reason: 'panel-button' })
+    await Promise.race([writing, pending.then(() => { throw new Error('refresh skipped the cache write') })])
+    const event = worker.emit('agent.status.changed', { workspaceId: beta, sessionId: 'sess-beta-42',
+      terminalId: 'term-beta-42', paneKey: 'p', state: 'working', receivedAt: base + 1 })
+    await Promise.resolve()
+    release()
+    const [result] = await Promise.all([pending, event])
+    assert.equal(result.workingIssueCount, 1)
+    assert.equal(result.attentionIssueCount, 2)
+    assert.deepEqual(result, await worker.request('issues.snapshot'))
+  } finally {
+    release()
+    await worker.deactivate()
+  }
 })
 
 test('coalesces repeated status and cache writes but publishes a new blocker immediately', async () => {

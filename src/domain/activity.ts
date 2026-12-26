@@ -31,7 +31,7 @@ export interface HostWorkspaceStatus {
 
 export interface EventApplyResult {
   applied: boolean
-  newAttention?: boolean
+  activityChanged?: boolean
   reason: 'applied' | 'duplicate' | 'late-event'
   sessionKey: string
   paneReusedSessionKey: string | null
@@ -391,11 +391,13 @@ export class ActivityTracker {
       detached: workspaceId === null
     }
 
+    // A workspace summary is only a fallback until the first detailed observation.
+    // Retire it after all late-event checks, just as a successful list read does.
+    if (workspaceId) this.sessions.delete(`ws-status:${workspaceId}`)
     this.sessions.set(sessionKey, nextRecord)
-    const newAttention = (activityState === 'blocked' || activityState === 'waiting') &&
-      (!existing?.live || existing.stale || existing.activityState !== activityState ||
-        existing.terminalId !== terminalId || existing.workspaceId !== workspaceId)
-    return { applied: true, reason: 'applied', sessionKey, paneReusedSessionKey, newAttention }
+    const activityChanged = !existing?.live || existing.stale || existing.activityState !== activityState ||
+      existing.lastOutcome !== outcome || existing.terminalId !== terminalId || existing.workspaceId !== workspaceId
+    return { applied: true, reason: 'applied', sessionKey, paneReusedSessionKey, activityChanged }
   }
 
   reconcileWorkspaceAgents(

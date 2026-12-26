@@ -455,6 +455,7 @@ function issueView(issue: IssueGroup, status: IssueStatus, matches?: Set<string>
 
 async function fetchSnapshot(force = false, localeOverride?: string): Promise<void> {
   if (force) dismissAgentSelection()
+  const before = read(snapshotAtom)
   set(refreshingAtom, true)
   const effectiveLocale = localeOverride ?? read(languageOverrideAtom) ?? env.locale
   try {
@@ -467,6 +468,9 @@ async function fetchSnapshot(force = false, localeOverride?: string): Promise<vo
           force: false,
           locale: effectiveLocale === 'auto' ? env.locale : effectiveLocale
         })
+    // A push that overtook this request wins ties at millisecond precision.
+    const current = read(snapshotAtom)
+    if (current && current !== before && current.generatedAt >= next.generatedAt) return
     reconcileAgentSelection(next)
     set(snapshotAtom, next)
     set(loadErrorAtom, null)
