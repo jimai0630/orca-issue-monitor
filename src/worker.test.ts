@@ -15,6 +15,30 @@ import * as main from './worker'
 import { activateWithOptions, deactivate } from './worker'
 
 describe('Issue Monitor worker integration', () => {
+  test('Bots directories do not reach agent discovery or create projects, even with working status', async () => {
+    const folder = { kind: 'folder' as const, name: 'Bots', hostId: 'local', branch: null,
+      status: { state: 'working' as const, lastActivityAt: SYNTHETIC_BASE_TIME, terminalCount: 1, unread: true } }
+    const workspaces = [
+      { ...folder, id: 'folder:collection', path: '/Users/test/.orca/bots' },
+      { ...folder, id: 'folder:bot', path: '/Users/test/.orca/bots/assistant' },
+      { ...folder, id: 'folder:helper', path: '/Users/test/.orca/bots/assistant/session' },
+      { ...folder, id: 'folder:normal', path: '/Users/test/work/Bots' }
+    ]
+    const host = mockHost({ results: {
+      'workspace.list': { workspaces, truncated: false }, 'project.list': { projects: [], truncated: false },
+      'agents.list': { agents: [] }, 'statusBar.update': { ok: true }
+    }, settings: { enableCliDiscovery: false } })
+    const worker = await mountWorker(main, { host })
+    try {
+      const snap = await worker.request('issues.snapshot')
+      assert.deepEqual(snap.unassignedWorkspaces.map(w => w.workspaceId), ['folder:normal'])
+      assert.equal(snap.sourceHealth.hosts?.find(h => h.id === 'local')?.worktrees, 1)
+      assert.equal(snap.uniqueIssueCount, 0)
+      const calls = host.callsOf('agents.list')
+      assert.ok(calls.length && calls.every(call => JSON.stringify(call).includes('folder:normal')))
+    } finally { await worker.deactivate() }
+  })
+
   test('parses valid, truncated, and malformed Orca CLI worktree JSON safely', () => {
     const ok = parseCliWorktreeListOutput(
       JSON.stringify({

@@ -1927,14 +1927,41 @@ test('a previously folded idle project reveals new activity and hides the other 
   assert.deepEqual(panel.warnings, [])
 })
 
+test('isolated CLI probes cannot create Other projects, while a normal same-name repository stays visible', async () => {
+  const snap = buildSnapshot()
+  const base = snap.unassignedWorkspaces.find(w => w.reason === 'unlinked')!
+  snap.issues = []
+  const name = 'orca-probe-Example1'
+  const probe = { ...base, projectName: name, projectId: 'repo:synthetic-id', hostId: 'local',
+    kind: 'worktree' as const, isMainWorktree: true, agents: [], name: 'main', stale: false, workspaceId: 'probe',
+    path: '/Users/test/Library/Application Support/orca/chat-scratch/' + 'a'.repeat(32) + '/cli-isolation-Example1/' + name }
+  snap.unassignedWorkspaces = [probe]
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'zh-CN' })
+  assert.equal(panel.find({ testId: 'repo:@other' }), null)
+  await panel.press({ testId: 'query:filters' })
+  const options = panel.find({ label: '项目' })?.props.options as { label: string }[]
+  assert.ok(!options.some(o => o.label === '其他项目'))
+  await panel.type({ label: '搜索 Issue' }, 'main')
+  assert.equal(panel.find({ type: 'ListItem', text: /main/ }), null)
+
+  const normal = { ...probe, workspaceId: 'ordinary', path: '/Users/test/work/' + name }
+  await panel.post('issues.updated', { ...snap, unassignedWorkspaces: [probe, normal] })
+  assert.ok(panel.find({ testId: 'repo:@other' }))
+  assert.equal(panel.findAll({ type: 'ListItem', text: /main/ }).length, 1)
+  assert.ok(panel.find({ type: 'ListItem', text: /main.*主工作树/ }))
+  assert.deepEqual(panel.errors, [])
+})
+
 test('Bot homes cannot create projects, running counts or search results from cached rows', async () => {
   const snap = multiHostSnapshot()
   const base = buildSnapshot().unassignedWorkspaces[0]
   const active = snap.issues.flatMap(i => i.agents)[0]
-  snap.unassignedWorkspaces = ['local', null, labId].map((hostId, i) => ({
+  const paths = ['/Users/test/.orca/bots/changed-name', '/Users/test/.orca/bots',
+    'Synthetic home', '/Users/test/.orca/bots/assistant/session']
+  snap.unassignedWorkspaces = ['local', null, labId, 'local'].map((hostId, i) => ({
     ...base, kind: 'folder', name: 'Synthetic home', hostId, projectId: null,
     workspaceId: i === 2 ? 'paired:' + 'a'.repeat(64) : 'folder:' + i,
-    path: i === 2 ? 'Synthetic home' : '/Users/test/.orca/bots/changed-name',
+    path: paths[i],
     agents: [{ ...active, activityState: 'working', live: true, stale: false }], stale: i === 2
   }))
   panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US' })

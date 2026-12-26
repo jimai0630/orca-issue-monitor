@@ -4,6 +4,7 @@ All notable changes to `orca-issue-monitor` are documented in this file.
 
 ## [0.4.0] — Unreleased
 
+- Keep Orca's internal Bots folders and unlinked local CLI isolation probes out of Other projects, search and counts. Keep ordinary repositories and Bot-assisted development worktrees visible.
 - Distinguish an unreported paired session ID from an expired snapshot or unavailable host. Show a tab hint when the terminal can be located unambiguously and enable local comparison once Orca reports an ID.
 
 ### Panel and worker performance

@@ -1,5 +1,5 @@
 import { agentMatchesSearch, agentStatus } from './agent-display'
-import { hiddenFolder } from './bot-homes'
+import { hiddenWorkspace } from './bot-homes'
 import { projectKey } from './grouping'
 import { hostKey, unknownHost } from './hosts'
 import { parseGitHubProjectId } from './identity'
@@ -18,7 +18,7 @@ export function projectTrees(snap: MonitorSnapshot | null) {
   const counts = new Map<string, number>()
   const rows = (snap?.unassignedWorkspaces ?? []).flatMap(ws => {
     const key = hostKey(ws.hostId, ws.workspaceId)
-    if (seen.has(key) || hiddenFolder(ws)) return []
+    if (seen.has(key) || hiddenWorkspace(ws)) return []
     seen.add(key)
     // Only use explicit repository identity. Display names, branches and PR
     // titles cannot identify a project, especially across execution hosts.

@@ -17,14 +17,14 @@ import { classifyIssue, selectGitHubEvidence } from './issue-status'
 import { agentMatchesSearch, isStale } from './agent-display'
 import { activityPriority, sortAgents, summarizeIssueActivity, type HostWorkspaceStatus } from './activity'
 import { reconcileGitHubIssueStatus, type RawGitHubRepoSnapshot } from './github-reconcile'
-import { hiddenFolder, isBotHome } from './bot-homes'
+import { hiddenWorkspace, isBotHome } from './bot-homes'
 import { extractWorktreeIssueLinks, type CliWorktreeRecord } from './identity'
 import type { WorkflowEventV1 } from './workflow-events'
 import { deriveLocalPrReadiness } from './pr-readiness'
 import { deriveIssueWorkflowProgress } from './workflow-state'
 
 export interface HostWorkspaceRecord {
-  folderVerified?: true
+  folderOutsideBots?: true
   id: string
   kind: 'worktree' | 'folder'
   name: string
@@ -337,7 +337,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       } else {
         unassignedMap.set(key, {
           workspaceId: ws.id,
-          ...(ws.folderVerified ? { folderVerified: true } : {}),
+          ...(ws.folderOutsideBots ? { folderOutsideBots: true } : {}),
           kind: ws.kind,
           isMainWorktree: ws.kind === 'worktree' && cliMatch.isMainWorktree === true,
           name: ws.name || cliMatch.displayName || ws.path,
@@ -393,7 +393,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     } else {
       unassignedMap.set(key, {
         workspaceId: ws.id,
-        ...(ws.folderVerified ? { folderVerified: true } : {}),
+        ...(ws.folderOutsideBots ? { folderOutsideBots: true } : {}),
         kind: ws.kind,
         name: ws.name,
         branch: cleanBranchName(ws.branch),
@@ -445,8 +445,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
 
     for (const prevUnassigned of input.previousSnapshot.unassignedWorkspaces) {
       const key = hostKey(prevUnassigned.hostId, prevUnassigned.workspaceId)
-      if (seenWorkspaceIds.has(key) || !preserve(prevUnassigned.hostId) ||
-          hiddenFolder(prevUnassigned) || input.excludedFolderKeys?.has(key)) continue
+      if (seenWorkspaceIds.has(key) || !preserve(prevUnassigned.hostId) || input.excludedFolderKeys?.has(key)) continue
       unassignedMap.set(key, {
         ...prevUnassigned,
         agents: historicalRows(prevUnassigned),
@@ -595,7 +594,8 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     })
   }
 
-  const unassignedWorkspaces = Array.from(unassignedMap.values()).sort((a, b) => {
+  // Filter current and carried-over entries together, before counting workspaces per host.
+  const unassignedWorkspaces = Array.from(unassignedMap.values()).filter(w => !hiddenWorkspace(w)).sort((a, b) => {
     const reasonDiff = Number(b.reason === 'ambiguous') - Number(a.reason === 'ambiguous')
     if (reasonDiff !== 0) return reasonDiff
     const aPrio = a.agents[0] ? activityPriority(a.agents[0].activityState) : 0

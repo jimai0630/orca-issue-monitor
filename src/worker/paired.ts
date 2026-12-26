@@ -275,7 +275,7 @@ export async function collectPaired(
       const id = 'paired:' + opaque([pin, row.worktreeId])
       aliases.set(row.worktreeId, id)
       const name = label(row.folderName) || 'Folder'
-      result.workspaces.push({ id, name, path: name, branch: null, hostId: pin, kind: 'folder', folderVerified: true })
+      result.workspaces.push({ id, name, path: name, branch: null, hostId: pin, kind: 'folder', folderOutsideBots: true })
       result.agents.set(id, [])
     }
     const workspaceId = typeof row.worktreeId === 'string' && aliases.get(row.worktreeId)
