@@ -415,7 +415,7 @@ export interface MonitorSnapshot {
 }
 
 export interface AgentActionRequest {
-  action: 'locate-to-close' | 'dismiss-stale'
+  action: 'locate-to-close' | 'dismiss-stale' | 'close-idle'
   issueKey: string
   targets: { sessionKey: string; revision: string }[]
   confirmed: boolean
@@ -423,6 +423,7 @@ export interface AgentActionRequest {
 
 export type AgentActionResult =
   | 'located' | 'removed' | 'changed' | 'incomplete' | 'unavailable'
+  | 'closed' | 'closeUnknown' | 'closeUnsynced'
 
 // Only the worker retains the original record. The panel can return a receipt
 // for its last single removal, never supply session data to restore.

@@ -2,7 +2,8 @@ import { resolveTrial, type IsolationBinding } from './worker/isolation'
 import type { IsolationReply, IsolationRequest } from './protocol'
 import { collectPaired, compareSession, readHostPin, type PairedSnapshot } from './worker/paired'
 import { agentStatus, agentTarget, canDismissRecord } from './domain/agent-display'
-import { findAgentScope } from './domain/agent-scope'
+import { findAgentScope, type AgentScope } from './domain/agent-scope'
+import { closeIdleTerminal, localCloseCli, type CloseCli } from './worker/idle-terminal'
 import { filterCachedWorkspaces, isBotHome } from './domain/bot-homes'
 import { REMOTE_FRESH_MS } from './domain/hosts'
 import type { Disposable, JsonValue } from 'orca/host'
@@ -10,7 +11,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { lstat } from 'node:fs/promises'
 import { artworkDirectory, artworkKeys, type AgentArtwork } from './domain/agent-artwork'
 import { runAgentAction, verifyIdleTarget } from './worker/agent-actions'
-import { ActivityTracker, summarizeIssueActivity, type HostAgentListItem } from './domain/activity'
+import { ActivityTracker, buildSessionKey, summarizeIssueActivity, type HostAgentListItem } from './domain/activity'
 import {
   reconcileSnapshot,
   type HostProjectRecord,
@@ -20,6 +21,7 @@ import { resolveAndNavigate } from './domain/navigation'
 import { nextEvidenceExpiry } from './domain/issue-status'
 import { getMessages, resolveLocale } from './i18n'
 import type {
+  AgentActionResult,
   AgentRecord,
   LanguageSetting,
   MonitorSettingsSnapshot,
@@ -64,6 +66,7 @@ function scheduleInterval(run: () => Promise<void>, ms: number): Disposable {
 }
 
 export interface WorkerOptions {
+  closeCli?: CloseCli
   scheduleInterval?: typeof scheduleInterval
   isolation?: IsolationBinding
   cliDiscoverer?: CliDiscoverer
@@ -200,6 +203,9 @@ export class IssueMonitorWorkerController {
     enableGitHubSync: false
   }
   private cliPath = ''
+  private localRuntime?: string
+  private readonly closeCli?: CloseCli
+  private readonly issuedCloses = new Map<string, number>()
   private workflowFeedPath = ''
   private ghPath = ''
   private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -216,6 +222,7 @@ export class IssueMonitorWorkerController {
   constructor(orca: OrcaWorkerApi, options?: WorkerOptions) {
     this.orca = orca
     this.isolation = options?.isolation
+    this.closeCli = options?.closeCli
     this.cliDiscoverer = options?.cliDiscoverer ?? defaultCliDiscoverer
     this.now = options?.now ?? (() => Date.now())
     this.every = options?.scheduleInterval ?? scheduleInterval
@@ -300,20 +307,23 @@ export class IssueMonitorWorkerController {
           let persisted = false
           // The tracker may already have accepted a newer event before the
           // panel redraws. Never dismiss a different incarnation of the key.
-          if (request?.action === 'dismiss-stale') {
+          if (request?.action === 'dismiss-stale' || request?.action === 'close-idle') {
             const ref = request.targets?.[0]
             const current = this.tracker.getAll().find(a => a.sessionKey === ref?.sessionKey)
             if (!current || agentTarget(current).revision !== ref.revision) return 'changed'
+            if (request.action === 'close-idle' && this.issuedCloses.get(current.sessionKey) === current.stateStartedAt) {
+              return 'closeUnknown'
+            }
           }
-          const result = await runAgentAction(this.orca, snapshot, request,
-            () => !context.signal.aborted && !this.disposed && !this.inFlightRefresh &&
-              this.snapshot === snapshot,
+          const stillCurrent = () => !context.signal.aborted && !this.disposed &&
+            !this.inFlightRefresh && this.snapshot === snapshot
+          const result = await runAgentAction(this.orca, snapshot, request, stillCurrent,
             async (records) => {
               this.tracker.forgetRecords(records)
               undoId = Date.now() + '-' + ++this.removalSequence
               this.lastRemoval = { undoId, issueKey: request.issueKey, record: records[0] }
               persisted = await this.publishSnapshot(this.rebuildSnapshotFromState({ record: records[0], restore: false }), true)
-            })
+            }, (scope, agent) => this.closeIdle(snapshot, scope, agent, stillCurrent))
           return result === 'removed' && undoId ? { status: 'removed' as const, undoId, cacheWarning: !persisted } : result
         } finally {
           this.actionPending = false
@@ -446,6 +456,48 @@ export class IssueMonitorWorkerController {
     }
     this.disposables.length = 0
     await this.writes
+  }
+
+  private async closeIdle(snapshot: MonitorSnapshot, scope: AgentScope, agent: AgentRecord,
+    stillCurrent: () => boolean): Promise<AgentActionResult> {
+    const tree = scope.worktrees.find(t => t.workspaceId === agent.workspaceId)
+    const runtime = this.localRuntime
+    if (!runtime || !tree || tree.kind !== 'worktree' || this.isolation ||
+        (!this.closeCli && this.cliDiscoverer !== defaultCliDiscoverer)) return 'incomplete'
+    const matches = this.cliWorktrees?.filter(w => w.path === tree.path && w.hostId === 'local')
+    if (matches?.length !== 1 || matches[0].branch?.replace(/^refs\/heads\//, '') !== tree.branch) return 'changed'
+    const turn = agent.stateStartedAt!
+    const key = agent.sessionKey
+    // Retire the matching anonymous startup alias too, so closing its named
+    // occupant cannot make a previously hidden expired row reappear.
+    const shadowKey = buildSessionKey({ workspaceId: agent.workspaceId, terminalId: agent.terminalId })
+    const shadow = this.tracker.getAll().find(a => a.sessionKey === shadowKey &&
+      a.paneKey === agent.paneKey && !this.tracker.getForSnapshot().some(row => row.sessionKey === shadowKey))
+    const verdict = await closeIdleTerminal(this.closeCli ?? localCloseCli(this.cliPath), runtime, matches[0], agent,
+      async () => stillCurrent() && !await verifyIdleTarget(this.orca, snapshot, scope, agent, true),
+      () => {
+        if (!stillCurrent() || this.localRuntime !== runtime || this.issuedCloses.get(key) === turn) return false
+        this.issuedCloses.set(key, turn)
+        return true
+      })
+    if (verdict !== 'closed') return verdict
+    try {
+      const { agents } = await this.orca.host.call('agents.list', { workspaceId: tree.workspaceId })
+      if (agents.some(a => a.sessionId === agent.sessionId || a.terminalId === agent.terminalId)) return 'closeUnsynced'
+      const rows = this.tracker.getAll()
+      const current = rows.find(a => a.sessionKey === key)
+      if (this.disposed || !current || current.workspaceId !== agent.workspaceId || current.paneReused ||
+          current.rawState !== 'done' || current.stateStartedAt !== turn ||
+          (current.terminalId && current.terminalId !== agent.terminalId)) return 'closeUnsynced'
+      const alias = shadow && rows.find(a => a.sessionKey === shadowKey && !a.taskTitle &&
+        agentTarget(a).revision === agentTarget(shadow).revision)
+      this.tracker.forgetRecords(alias ? [agent, alias] : [agent])
+      this.issuedCloses.delete(key)
+      this.agentQueries.delete(tree.workspaceId)
+      const next = this.rebuildSnapshotFromState({ record: agent, restore: false })
+      const saved = await this.publishSnapshot(next, true)
+      return saved ? 'closed' : 'closeUnsynced'
+    } catch { return 'closeUnsynced' }
   }
 
   private async trialAction(request: IsolationRequest, active: () => boolean): Promise<IsolationReply> {
@@ -655,6 +707,7 @@ export class IssueMonitorWorkerController {
 
     // 2. Read linked GitHub issues via local Orca CLI (opt-in setting, strictly read-only)
     let paired: Promise<PairedSnapshot | undefined> | undefined
+    this.localRuntime = undefined
     if (!this.settings.enableCliDiscovery) {
       this.cliWorktrees = null
       this.cliTruncated = false
@@ -669,6 +722,7 @@ export class IssueMonitorWorkerController {
         timeoutMs: CLI_TIMEOUT_MS
       })
       this.cliStatus = cliRes.status
+      if (!localPreview && cliRes.hosts?.some(h => h.id === 'local')) this.localRuntime = cliRes.runtimeId
       this.cliTruncated = cliRes.truncated
       this.omittedHosts = cliRes.omittedHosts
       this.cliHosts = cliRes.hosts

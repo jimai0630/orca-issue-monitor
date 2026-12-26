@@ -28,7 +28,9 @@ While the plugin is running, it refreshes enabled sources every 30 seconds. A re
 
 Use `#42` for an exact Issue number and `PR #107` for a linked pull request. Search for `is:stale` to inspect history or `is:waiting` for waiting and blocked sessions. **Matching sessions only** narrows text results to the matching rows. Long lists have page controls. Matching sessions are highlighted inside temporarily expanded groups. Clearing the search restores your usual view. Agent rows pair provider names with [icons from Orca](assets/agents/NOTICE.md) and fall back to native category icons when an image is missing. Select a live session or its crosshair to verify and open it in one step. **Details** shows the original name and worktree without switching terminals.
 
-Expired sessions appear inline. Agent and worktree deletion have separate previews. The current Host API cannot safely execute either deletion. Click the trash icon on a local expired row to clear only that monitor record immediately, even after pane reuse or loss of the session ID. Undo restores the last record if its key is still free. Terminals and conversation history are preserved. See [agent controls and limitations](docs/agent-controls.md).
+**Clicking the trash icon on an idle local agent closes its dedicated terminal immediately after verification.** There is no confirmation or undo. This requires local CLI discovery and keeps conversation history, the worktree, branches and other sessions. A new turn can start in the short interval between verification and close. See [agent controls and limitations](docs/agent-controls.md).
+
+On an expired local row, the trash icon clears only that monitor record. Undo restores the last cleared record if its key is free. Worktree removal remains disabled.
 
 For a paired host, open an agent under its Issue to compare the Orca session ID locally. If Orca has yet to report the ID, details can show the terminal's tab position as a search aid. Once the ID syncs, reopen details to check it. Remote terminals stay read-only.
 

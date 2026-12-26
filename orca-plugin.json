@@ -57,8 +57,8 @@
       },
       {
         "key": "enableCliDiscovery",
-        "title": "Read Linked Issues from Local Orca CLI",
-        "description": "Runs `orca worktree list --json` read-only to read linked GitHub issues. Disable to test or run in Host API fallback mode.",
+        "title": "Local Orca CLI Discovery and Idle Terminal Close",
+        "description": "Read linked GitHub issues and enable one-click closing of verified idle agents in dedicated local terminals. Closing has no confirmation or undo. Disable for Host API fallback mode.",
         "type": "boolean",
         "default": true
       },

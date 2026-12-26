@@ -9,7 +9,7 @@ import { remoteSessionAvailability } from './domain/remote-session'
 import { pageOf } from './pagination'
 import { artworkDirectory, productArtwork } from './domain/agent-artwork'
 import {
-  agentStatus, agentTarget, canDismissRecord, compactAgentName, hasCompleteHost, hasLiveIdentity,
+  agentStatus, agentTarget, canCloseIdle, canDismissRecord, compactAgentName, hasCompleteHost, hasLiveIdentity,
   isEndedTurn, isStale, isTerminal, providerName
 } from './domain/agent-display'
 import type { Messages } from './i18n'
@@ -141,7 +141,7 @@ async function performAction(request: Omit<AgentActionRequest, 'confirmed'>, nam
   try {
     result = await plugin.request('issues.agentAction', { ...request, confirmed: request.action === 'locate-to-close' })
   } catch {
-    result = 'unavailable'
+    result = request.action === 'close-idle' ? 'closeUnknown' : 'unavailable'
   } finally {
     set(busy, false)
   }
@@ -150,7 +150,7 @@ async function performAction(request: Omit<AgentActionRequest, 'confirmed'>, nam
     set(removal, { issueKey: request.issueKey, undoId: result.undoId, name, cacheWarning: result.cacheWarning })
   } else if (request.action !== 'locate-to-close' || result !== 'located') {
     set(feedback, { issueKey: request.issueKey,
-      result: result === 'changed' || result === 'incomplete' ? result : 'unavailable' })
+      result: typeof result === 'string' ? result : 'unavailable' })
   }
 }
 
@@ -487,8 +487,10 @@ export function renderAgentRows(
     const protectedTurn = !stale && (waiting || agent.activityState === 'working')
     const identityReason = !stale && agent.sessionId?.trim() && !agent.terminalId?.trim()
       ? m.agent.noTerminal : m.agent.noIdentity
-    const removalReason = protectedTurn ? m.agent.protectedTurn : stale ? m.agent.cleanupPaused : identityReason
-    const allowPreview = !view.remote && idleTurn && canLocate
+    const removalReason = protectedTurn ? m.agent.protectedTurn : stale ? m.agent.cleanupPaused :
+      canLocate ? m.agent.blockedClose : identityReason
+    const closable = canLocate && canCloseIdle(agent, snap) &&
+      issue.worktrees.some(t => t.workspaceId === agent.workspaceId && t.kind === 'worktree')
     const trial = idleTurn && canLocate && snap.isolation?.workspaceId === agent.workspaceId &&
       snap.isolation?.sessions.includes(agent.sessionKey) ? snap.isolation : null
     const step = choice?.targets[0]?.sessionKey === agent.sessionKey ? choice.step : undefined
@@ -516,10 +518,14 @@ export function renderAgentRows(
         dismissAgentSelection()
         return performAction({ action: 'dismiss-stale', issueKey: issue.canonicalKey, targets: [agentTarget(agent)] }, name)
       }
-      if (!allowPreview) return
+      if (closable) {
+        dismissAgentSelection()
+        return performAction({ action: 'close-idle', issueKey: issue.canonicalKey, targets: [agentTarget(agent)] })
+      }
+      if (!trial) return
       if (step && step !== 'detail') return dismissAgentSelection()
       choose(issue, [agent], 'delete')
-      if (trial) return trialAction({ stage: 'prepare', scope: issue.canonicalKey,
+      return trialAction({ stage: 'prepare', scope: issue.canonicalKey,
         workspaceId: trial.workspaceId, instance: trial.instance, sessionKey: agent.sessionKey, nonce: '' })
     }
     const rowName = stale ? (finished ? m.agent.finished : m.agent.states.stale) + ' · ' + name : name
@@ -528,6 +534,7 @@ export function renderAgentRows(
       ? m.agent.states.stale : identityReason)
     const shortcut = (key: string, symbol: IconName, action: string, press: () => unknown, disabled = false) => (
       <IconButton key={key + ':' + agent.sessionKey} size="xs" icon={symbol} variant="ghost"
+        tone={key === 'remove' && closable ? 'danger' : undefined}
         label={Array.from(action + ' · ' + rowName).slice(0, 245).join('')} tooltip={action} disabled={pending || disabled} onPress={press} />
     )
     return (
@@ -554,20 +561,19 @@ export function renderAgentRows(
               {shortcut('remove', 'delete',
                 view.remote ? m.agent.deleteAgent + ' · ' + m.host.readOnly :
                   dismissible ? m.agent.clearRecord : trial ? m.agent.deleteAgent + ' ' + agent.sessionId!.slice(-6) :
-                    allowPreview ? m.agent.deleteAgent : removalReason,
-                remove, !allowPreview && !dismissible)}
+                    closable ? m.agent.closeIdle : removalReason,
+                remove, !trial && !closable && !dismissible)}
             </Toolbar>
           </Box>
         </Box>
-        {step === 'delete' && allowPreview && choice ? (
+        {step === 'delete' && trial && choice ? (
           <Box padding="sm" border radius="sm" gap="xs">
             <Text size="xs" weight="semibold">{[m.host.local, issue.worktrees.find(w => w.workspaceId === agent.workspaceId)?.name, name, trial && agent.sessionId!.slice(-6)].filter(Boolean).join(' · ')}</Text>
             <Text size="xs">{m.agent.closeImpact}</Text>
-            <Text size="xs" tone="warning">{trial ? m.agent.trial.warning : m.agent.blockedClose}</Text>
+            <Text size="xs" tone="warning">{m.agent.trial.warning}</Text>
             <Row gap="xs" wrap>
               <Button size="xs" variant="outline" onPress={dismissAgentSelection}>{m.cancel}</Button>
-              {trial ? confirmTrial(issue.canonicalKey, trial.workspaceId, agent.sessionKey, m) :
-                <Button size="xs" disabled>{m.agent.closeAction}</Button>}
+              {confirmTrial(issue.canonicalKey, trial.workspaceId, agent.sessionKey, m)}
             </Row>
           </Box>
         ) : null}
@@ -583,7 +589,8 @@ export function renderAgentRows(
               : view.remote ? <Text size="xs" muted>{m.agent.remoteGuide}</Text> : null}
             {dismissible ? <Text size="xs" muted>{m.agent.clearRecord}</Text> : null}
             {renderDetails(issue, agent, m)}
-            {!view.remote && !allowPreview && !dismissible && !agent.paneReused ? (
+            {closable ? <Text size="xs" tone="warning">{m.agent.closeIdle}</Text> : null}
+            {!view.remote && !trial && !closable && !dismissible && !agent.paneReused ? (
               <Text size="xs" muted>{removalReason}</Text>
             ) : null}
             {linked && !view.remote && !stale && !canLocate && agent.workspaceId && !agent.detached ? (
@@ -608,7 +615,7 @@ export function renderAgentRows(
       {!view.remote && notice?.issueKey === issue.canonicalKey ? (
         <Row align="center" gap="xs">
           <Box grow minWidth={0}><Text size="xs">{m.agent[notice.result]}</Text></Box>
-          {notice.result !== 'removed' ? (
+          {notice.result !== 'removed' && notice.result !== 'closed' ? (
             <Button size="xs" variant="outline" disabled={pending} onPress={refresh}>
               {view.refreshing ? m.refreshing : m.agent.verify}
             </Button>
