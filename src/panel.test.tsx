@@ -1346,6 +1346,92 @@ test('shared GitHub delivery respects remote blockers in every scope and reports
   assert.deepEqual(panel.errors, [])
 })
 
+test('a fresh terminal without a session ID gives a read-only tab hint until Orca reports the ID', async () => {
+  const snap = multiHostSnapshot()
+  const host = snap.sourceHealth.hosts!.find(h => h.id === labId)!
+  host.state = 'paired'
+  host.observedAt = snap.generatedAt
+  const issue = snap.issues.find(i => i.repo === 'beta')!
+  const agent = issue.agents.find(a => a.remoteHostId && a.rawState === 'waiting')!
+  agent.pairedSessionKnown = false
+  agent.pairedTab = { index: 3, total: 4 }
+  agent.sessionId = agent.terminalId = agent.paneKey = null
+  const checks: string[] = []
+  panel = await mount(panelModule, {
+    host: mockHost({ requests: { 'issues.snapshot': () => snap, 'issues.compareSession': input => {
+      checks.push(input.sessionKey)
+      return 'match' as const
+    } } }), locale: 'zh-CN'
+  })
+  await panel.press({ testId: agent.sessionKey })
+  assert.ok(panel.find({ text: /远端 Orca 尚未提供会话 ID/ }))
+  assert.ok(panel.find({ text: /第 3 个标签页（共 4 个）/ }))
+  assert.equal(panel.find({ text: /快照.*过期|刷新快照/ }), null)
+  assert.equal(panel.find({ label: '核对 Orca 会话 ID' }), null)
+  assert.equal(panel.find({ testId: 'locate:' + agent.sessionKey })?.props.disabled, true)
+  assert.equal(panel.find({ testId: 'remove:' + agent.sessionKey })?.props.disabled, true)
+  assert.deepEqual(checks, [])
+
+  // A newly reported ID is a new scoped key. Never inherit a previous selection or comparison.
+  agent.sessionKey = 'remote:reported'
+  agent.pairedSessionKnown = true
+  delete agent.pairedTab
+  host.observedAt += 30_000
+  await panel.post('issues.updated', { ...snap, generatedAt: host.observedAt })
+  assert.equal(panel.find({ text: /尚未提供会话 ID|第 3 个标签页/ }), null)
+  await panel.press({ testId: agent.sessionKey })
+  await panel.type({ label: '核对 Orca 会话 ID' }, '00000000-0000-0000-0000-123456789012', { submit: true })
+  assert.deepEqual(checks, [agent.sessionKey])
+  assert.ok(panel.find({ text: /会话 ID 与这次快照完全匹配/ }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('read-only details distinguish missing coverage, worktrees and inactive rows from a missing ID', async () => {
+  const snap = multiHostSnapshot()
+  const host = snap.sourceHealth.hosts!.find(h => h.id === labId)!
+  const issue = snap.issues.find(i => i.repo === 'beta')!
+  const agent = issue.agents.find(a => a.remoteHostId && a.rawState === 'waiting')!
+  const tree = issue.worktrees.find(w => w.workspaceId === agent.workspaceId)!
+  agent.pairedSessionKnown = false
+  host.state = 'paired'
+  host.observedAt = snap.generatedAt
+  panel = await mount(panelModule, {
+    host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US'
+  })
+  await panel.press({ testId: agent.sessionKey })
+  assert.ok(panel.find({ text: /has not provided a session ID/ }))
+  assert.equal(panel.find({ text: /tab \d+ of|snapshot has expired/i }), null)
+  agent.pairedTab = { index: 2, total: 3 }
+  const check = async (message: RegExp) => {
+    await panel!.post('issues.updated', { ...snap, generatedAt: snap.generatedAt + 1 })
+    assert.ok(panel!.find({ text: message }), String(message))
+    assert.equal(panel!.find({ label: 'Check Orca session ID' }), null)
+    assert.equal(panel!.find({ text: /has not provided a session ID|tab 2 of 3|snapshot has expired/i }), null)
+  }
+  host.state = 'partial'
+  await check(/Remote data is incomplete/)
+  host.state = 'truncated'
+  await check(/Remote data is incomplete/)
+  host.state = 'unavailable'
+  await check(/Remote host is unavailable/)
+  host.state = 'visible'
+  await check(/require a paired host snapshot/)
+  host.state = 'paired'
+  host.observedAt = snap.generatedAt + 60_000
+  await check(/Remote data is incomplete/)
+  host.observedAt = snap.generatedAt
+  tree.stale = true
+  await check(/worktree could not be verified/)
+  tree.stale = false
+  agent.detached = true
+  await check(/agent is no longer confirmed/)
+  agent.detached = false
+  agent.pairedSessionKnown = true
+  snap.sourceHealth.hosts!.push({ ...host })
+  await check(/Remote data is incomplete/)
+  assert.deepEqual(panel.errors, [])
+})
+
 test('read-only details compare a pasted ID locally and discard the result on expiry', async () => {
   const snap = multiHostSnapshot()
   const host = snap.sourceHealth.hosts!.find(h => h.id === labId)!
@@ -1372,8 +1458,14 @@ test('read-only details compare a pasted ID locally and discard the result on ex
   await panel.press({ testId: 'detail:' + agent.sessionKey })
   assert.equal(panel.find({ text: /Exact session ID match/ }), null)
   await panel.press({ testId: 'detail:' + agent.sessionKey })
+  await panel.post('issues.updated', { ...snap, generatedAt: snap.generatedAt + 299_999 })
+  assert.ok(panel.find({ label: 'Check Orca session ID' }))
+  host.state = 'unknown'
+  agent.live = false
+  agent.stale = true
   await panel.post('issues.updated', { ...snap, generatedAt: snap.generatedAt + 300_000 })
-  assert.ok(panel.find({ text: /identity is missing or out of date/ }))
+  assert.ok(panel.find({ text: /snapshot has expired/ }))
+  assert.equal(panel.find({ text: /has not provided a session ID|Exact session ID match/ }), null)
   assert.equal(panel.find({ label: 'Check Orca session ID' }), null)
   assert.deepEqual(panel.errors, [])
 })

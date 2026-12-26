@@ -4,6 +4,8 @@ All notable changes to `orca-issue-monitor` are documented in this file.
 
 ## [0.4.0] — Unreleased
 
+- Distinguish an unreported paired session ID from an expired snapshot or unavailable host. Show a tab hint when the terminal can be located unambiguously and enable local comparison once Orca reports an ID.
+
 ### Panel and worker performance
 
 - Page long issue, agent, destination and workflow lists. Search counts include every matching session across pages. Closed histories are rendered on demand.

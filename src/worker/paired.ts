@@ -4,12 +4,12 @@ import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { botHomePath } from '../domain/bot-homes'
-import { hostKey, REMOTE_FRESH_MS } from '../domain/hosts'
-import { isStale } from '../domain/agent-display'
+import { hostKey } from '../domain/hosts'
+import { remoteSessionAvailability } from '../domain/remote-session'
 import type { MonitorSnapshot, SessionCandidate, SessionComparison } from '../protocol'
 import { mapRawAgentState } from '../domain/activity'
 import type { HostWorkspaceRecord } from '../domain/grouping'
-import type { CliWorktreeRecord } from '../domain/identity'
+import { extractWorktreeIssueLinks, type CliWorktreeRecord } from '../domain/identity'
 import { redactDisplayText } from '../domain/workflow-events'
 import type { AgentRecord, HostObservation } from '../protocol'
 import type { CliDiscoveryResult } from './cli-discovery'
@@ -29,7 +29,7 @@ interface Page {
   covered: boolean
   rows: Record<string, unknown>[]
 }
-type Metadata = (cli: string, id: string, kind: 'worktree' | 'agent' | 'folder', folderId?: string) => Promise<Page | null>
+type Metadata = (cli: string, id: string, kind: 'worktree' | 'agent' | 'folder' | 'layout', key?: string) => Promise<Page | null>
 
 const pinPattern = /^runtime:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 
@@ -48,7 +48,7 @@ export async function readHostPin(file: URL) {
 // Pipe bytes straight to a fixed metadata projection. Never decode, log, cache
 // or pass unfiltered stdout/stderr to the monitor. Fail closed without jq.
 const header = 'select(.ok == true) | {runtimeId: ._meta.runtimeId, truncated: .result.truncated, ' +
-  'covered: (.result.hostScope.hostIds | index("local") != null), rows: '
+  'covered: (.result.hostScope.hostIds | type == "array" and index("local") != null), rows: '
 const projection = {
   // Compare the native folder path inside jq. Only return the decision and
   // identity required to bind it to this request, never the remote path.
@@ -59,17 +59,32 @@ const projection = {
     'test(' + JSON.stringify(botHomePath.source) + ') else null end)}]}',
   worktree: 'def link: if type == "object" then {provider,type,number,title,url} else null end; ' +
     header + '[.result.worktrees[] | select(.hostId == "local") | {id,hostId,projectId,displayName,branch,lastActivityAt,linkedIssue,' +
-    'executionHostId:.identity.executionHostId,linkedWorkItem:(.linkedWorkItem|link),' +
+    'identityKey:.identity.key,executionHostId:.identity.executionHostId,linkedWorkItem:(.linkedWorkItem|link),' +
     'linkedItems:[.linkedItems[]?|link|select(. != null)]}]}',
-  agent: header + '[.result.agents[] | select(.hostId == "local") | {hostId,worktreeId,orcaSessionId,agent,state,updatedAt,' +
-    'folderName:(if (.worktreeId | type == "string" and startswith("folder:")) then .workspace else null end)}]}'
+  agent: header + '[.result.agents[] | select(.hostId == "local") | {hostId,worktreeId,kind,paneKey,orcaSessionId,agent,state,updatedAt,' +
+    'folderName:(if (.worktreeId | type == "string" and startswith("folder:")) then .workspace else null end)}]}',
+  // Only a single group with an unsplit, connected terminal has an
+  // unambiguous tab position. Omit titles, previews and terminal handles.
+  layout: header + `[.result as $r | select(($r.visualLayouts | length) == 1) |
+    $r.visualLayouts[0] | select(.root.type == "group" and (.root.tabs | type) == "array") |
+    .worktreeId as $id | .root.tabs as $tabs | $tabs | to_entries[] |
+    .key as $index | .value as $tab | $tab.panes |
+    select(.type == "terminal" and .connected == true and .tabId == $tab.tabId) |
+    .leafId as $leaf |
+    [$r.terminals[] | select(.worktreeId == $id and .tabId == $tab.tabId and .leafId == $leaf)] |
+    select(length == 1) | .[0] |
+    select(.executionHostId == "local" and .connected == true and .orphaned == false) |
+    {worktreeId:$id, paneKey:(.tabId + ":" + .leafId), agent:.agentIdentity,
+     index:($index + 1), total:($tabs | length)}]}`
 }
 
-const listMetadata: Metadata = async (cli, environmentId, kind, folderId) => {
+const listMetadata: Metadata = async (cli, environmentId, kind, key) => {
   if (!(await lstat('/usr/bin/jq').catch(() => null))?.isFile()) return null
   const args = kind === 'folder'
-    ? ['worktree', 'show', '--worktree', folderId!, '--environment', environmentId, '--json']
-    : [kind, 'list', '--environment', environmentId, '--json']
+    ? ['worktree', 'show', '--worktree', key!, '--environment', environmentId, '--json']
+    : kind === 'layout'
+      ? ['terminal', 'list', '--worktree', 'identity:' + key, '--include-visual-layouts', '--environment', environmentId, '--json']
+      : [kind, 'list', '--environment', environmentId, '--json']
   if (kind === 'worktree') args.push('--limit', '200')
   const timeout = 3500
   return new Promise(resolve => {
@@ -113,16 +128,12 @@ export function compareSession(snapshot: MonitorSnapshot | null, input: SessionC
   if (!snapshot || !input || typeof input.candidate !== 'string' || input.candidate.length > 64) return 'unverified'
   const uuid = sessionPattern.exec(input.candidate.trim())?.[1].toLowerCase()
   const { hostId, observedAt, issueKey, sessionKey } = input
-  const hosts = snapshot.sourceHealth.hosts?.filter(h => h.id === hostId)
+  const hosts = snapshot.sourceHealth.hosts ?? []
   const issue = snapshot.issues.find(i => i.canonicalKey === issueKey)
-  if (!uuid || !pinPattern.test(hostId) || hosts?.length !== 1 || hosts[0].state !== 'paired' ||
-      !observedAt || hosts[0].observedAt !== observedAt || observedAt > now || now - observedAt >= REMOTE_FRESH_MS ||
-      !issue) return 'unverified'
-  const rows = issue.agents.filter(a => a.sessionKey === sessionKey && a.remoteHostId === hostId)
-  const row = rows[0]
-  if (rows.length !== 1 || !row.pairedSessionKnown || isStale(row) || row.detached ||
-      !row.workspaceId?.startsWith('paired:') ||
-      issue.worktrees.filter(w => w.hostId === hostId && w.workspaceId === row.workspaceId && !w.stale).length !== 1) {
+  if (!uuid || !pinPattern.test(hostId) || !observedAt || !issue) return 'unverified'
+  const row = issue.agents.find(a => a.sessionKey === sessionKey && a.remoteHostId === hostId)
+  if (!row?.workspaceId?.startsWith('paired:') ||
+      remoteSessionAvailability(issue, row, hosts, now).observedAt !== observedAt) {
     return 'unverified'
   }
   return ['orca_session_id:' + uuid, uuid].some(id =>
@@ -131,6 +142,23 @@ export function compareSession(snapshot: MonitorSnapshot | null, input: SessionC
 
 function label(value: unknown) {
   return typeof value === 'string' ? redactDisplayText(value, 150) : null
+}
+
+// The key and pane exist only for this read. A tab is a visual hint, never
+// evidence for compareSession. Failure of this optional read leaves it absent.
+type TabRequest = { worktreeId: string; panes: Map<string, AgentRecord> }
+
+function applyTabHints(request: TabRequest, page: Page | null, runtimeId: string) {
+  if (!page?.covered || page.truncated || page.runtimeId !== runtimeId) return
+  for (const [pane, agent] of request.panes) {
+    const matches = page.rows.filter(row => row?.worktreeId === request.worktreeId && row.paneKey === pane)
+    if (matches.length !== 1 || !agent.agentKind || matches[0].agent !== agent.agentKind) continue
+    const { index, total } = matches[0]
+    if (typeof index === 'number' && typeof total === 'number' &&
+        Number.isSafeInteger(index) && Number.isSafeInteger(total) && index > 0 && index <= total) {
+      agent.pairedTab = { index, total }
+    }
+  }
 }
 
 // Transport IDs and remote paths never become local navigation handles.
@@ -150,15 +178,20 @@ export async function collectPaired(
     list(cli, environment, 'worktree').catch(() => null),
     list(cli, environment, 'agent').catch(() => null)
   ])
-  if (!trees?.runtimeId || trees.runtimeId === local.runtimeId) return result
+  if (!trees?.covered || !trees.runtimeId || trees.runtimeId === local.runtimeId) return result
   result.runtimeId = trees.runtimeId
   const at = now()
   const aliases = new Map<string, string>()
   const duplicate = new Set<string>()
+  const identityCounts = new Map<string, number>()
+  const linkedIdentities = new Map<string, string>()
   for (const row of trees.rows) {
     if (row?.hostId !== 'local' || typeof row.id !== 'string' || !row.id) continue
     if (aliases.has(row.id)) duplicate.add(row.id)
     aliases.set(row.id, 'paired:' + opaque([pin, row.id]))
+    if (typeof row.identityKey === 'string') {
+      identityCounts.set(row.identityKey, (identityCounts.get(row.identityKey) ?? 0) + 1)
+    }
   }
   let partial = duplicate.size > 0
   for (const row of trees.rows) {
@@ -174,24 +207,36 @@ export async function collectPaired(
     const projectId = label(row.projectId)
     const path = id
     result.workspaces.push({ id, name, hostId: pin, projectId, branch, path, kind: 'worktree' })
-    result.worktrees.push({
+    const tree: CliWorktreeRecord = {
       id, hostId: pin, projectId, branch, path, displayName: name,
       lastActivityAt: typeof row.lastActivityAt === 'number' ? row.lastActivityAt : null,
       linkedIssue: typeof row.linkedIssue === 'number' ? row.linkedIssue : null,
       linkedWorkItem: row.linkedWorkItem as CliWorktreeRecord['linkedWorkItem'],
       linkedItems: Array.isArray(row.linkedItems) ? row.linkedItems : []
-    })
+    }
+    result.worktrees.push(tree)
+    const identity = row.identityKey
+    if (row.executionHostId === 'local' && typeof identity === 'string' && /^[\w.:-]{1,160}$/.test(identity) &&
+        identityCounts.get(identity) === 1 && extractWorktreeIssueLinks(tree).issues.length) {
+      linkedIdentities.set(row.id, identity)
+    }
     result.agents.set(id, [])
   }
-  const valid = sessions?.runtimeId === trees.runtimeId
+  const valid = sessions?.covered && sessions.runtimeId === trees.runtimeId
   const rows = valid ? sessions!.rows : []
   // Only inspect native folder IDs already reported by the pinned runtime.
   // Bound both fan-out and elapsed time. Unconfirmed entries are partial
   // coverage, not evidence that the folder is a Bot or an ordinary project.
   const folderIds = new Set<string>()
+  const paneCounts = new Map<string, number>()
   for (const row of rows) {
     const key = row?.worktreeId
-    if (row?.hostId !== 'local' || typeof key !== 'string' || !key.startsWith('folder:') || aliases.has(key)) continue
+    if (row?.hostId !== 'local' || typeof key !== 'string') continue
+    if (typeof row.paneKey === 'string' && /^[\w.-]{1,128}:[\w.-]{1,128}$/.test(row.paneKey)) {
+      const location = hostKey(key, row.paneKey)
+      paneCounts.set(location, (paneCounts.get(location) ?? 0) + 1)
+    }
+    if (!key.startsWith('folder:') || aliases.has(key)) continue
     if (/^folder:[a-zA-Z0-9_-]{1,128}$/.test(key)) folderIds.add(key)
   }
   const verified = new Set<string>()
@@ -215,6 +260,7 @@ export async function collectPaired(
   }
   await Promise.all(Array.from({ length: Math.min(folderIds.size, 4) }, inspect))
   const seen = new Set<string>()
+  const tabRequests = new Map<string, TabRequest>()
   let unmatched = 0
   let folderAgents = 0
   for (const row of rows) {
@@ -231,26 +277,41 @@ export async function collectPaired(
       result.agents.set(id, [])
     }
     const workspaceId = typeof row.worktreeId === 'string' && aliases.get(row.worktreeId)
+    const records = workspaceId && result.agents.get(workspaceId)
     const state = row.state
-    if (!workspaceId || !result.agents.has(workspaceId) ||
+    if (typeof row.worktreeId !== 'string' || !workspaceId || !records ||
         (state !== 'working' && state !== 'waiting' && state !== 'blocked' && state !== 'done')) {
       unmatched++
       continue
     }
     const session = typeof row.orcaSessionId === 'string' ? row.orcaSessionId.toLowerCase() : ''
-    const key = opaque([pin, workspaceId, session || 'unidentified-' + seen.size])
+    const known = sessionPattern.test(session)
+    const agentKind = label(row.agent)
+    const pane = !known && row.kind === 'terminal' && typeof row.paneKey === 'string' &&
+      paneCounts.get(hostKey(row.worktreeId, row.paneKey)) === 1
+      ? row.paneKey : undefined
+    // Separate anonymous display keys from verifiable session digests.
+    const key = known ? opaque([pin, workspaceId, session]) : pane
+      ? opaque([pin, workspaceId, 'anonymous-pane', pane, agentKind ?? ''])
+      : opaque([pin, workspaceId, 'anonymous-row', agentKind ?? '', String(records.length)])
     if (seen.has(key)) { partial = true; continue }
     seen.add(key)
-    if (typeof row.worktreeId === 'string' && verified.has(row.worktreeId)) folderAgents++
+    if (verified.has(row.worktreeId)) folderAgents++
     const lastObservedAt = typeof row.updatedAt === 'number' && row.updatedAt > 0 && row.updatedAt <= at
       ? row.updatedAt : at
-    result.agents.get(workspaceId)!.push({
-      pairedSessionKnown: !!session && sessionPattern.test(session),
+    const record: AgentRecord = {
+      pairedSessionKnown: known,
       workspaceId, sessionKey: key, remoteHostId: pin, sessionId: null, terminalId: null, paneKey: null,
-      agentKind: label(row.agent), title: null, taskTitle: null, rawState: state, ...mapRawAgentState(state),
+      agentKind, title: null, taskTitle: null, rawState: state, ...mapRawAgentState(state),
       stateStartedAt: null, lastObservedAt, lastOutcome: null,
       live: true, stale: false, paneReused: false, detached: false
-    })
+    }
+    records.push(record)
+    const identity = linkedIdentities.get(row.worktreeId)
+    if (!pane || !agentKind || !identity) continue
+    const request = tabRequests.get(identity) ?? { worktreeId: row.worktreeId, panes: new Map() }
+    request.panes.set(pane, record)
+    tabRequests.set(identity, request)
   }
   host.observedAt = at
   host.agents = seen.size
@@ -260,5 +321,12 @@ export async function collectPaired(
   host.agentCoverageMissing = !valid
   host.state = trees.truncated || sessions?.truncated ? 'truncated'
     : !valid || unmatched || partial ? 'partial' : 'paired'
+  if (host.state === 'paired') {
+    // At most one bounded batch per refresh, deduplicated by worktree.
+    await Promise.all([...tabRequests].slice(0, 4).map(async ([key, request]) => {
+      const page = await list(cli, environment, 'layout', key).catch(() => null)
+      applyTabHints(request, page, trees.runtimeId)
+    }))
+  }
   return result
 }

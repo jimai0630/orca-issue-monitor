@@ -175,6 +175,8 @@ export interface AgentRecord {
   // A host-qualified read-only record is never an action target.
   remoteHostId?: string
   pairedSessionKnown?: boolean
+  // One-based position in a single tab group. Never a session identity or action target.
+  pairedTab?: { index: number; total: number }
   sessionKey: string
   sessionId: string | null
   workspaceId: string | null

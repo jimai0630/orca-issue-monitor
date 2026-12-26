@@ -60,6 +60,137 @@ test('only pinned metadata survives, and foreign local IDs are never actionable'
   for (const token of ['not-to-retain', remoteAgent.orcaSessionId, tree.path]) assert.ok(!json.includes(token))
 })
 
+const linkedTree = { ...tree, identityKey: 'wt-synthetic-key', executionHostId: 'local' }
+const terminal = { ...remoteAgent, kind: 'terminal', paneKey: 'private-tab:private-leaf', orcaSessionId: null }
+const tab = { worktreeId: tree.id, paneKey: terminal.paneKey, agent: terminal.agent, index: 3, total: 4 }
+
+test('an anonymous terminal can show its tab but never borrows a sibling ID, and a later report enables checks', async () => {
+  let clock = now
+  let reported = false
+  const sibling = { ...remoteAgent, kind: 'terminal', paneKey: 'other:other', agent: 'antigravity' }
+  const reads: (string | undefined)[] = []
+  const ownId = 'orca_session_id:12345678-1234-1234-1234-000000000044'
+  const host = mockHost({ settings: { enableCliDiscovery: true }, results: {
+    'workspace.list': { workspaces: SYNTHETIC_HOST_WORKSPACES, truncated: false },
+    'project.list': { projects: SYNTHETIC_PROJECTS, truncated: false },
+    'agents.list': { agents: [] }, 'statusBar.update': { ok: true }
+  } })
+  const worker = await mountWorker({
+    default: orca => activateWithOptions(orca, {
+      now: () => clock, cliDiscoverer: async () => local,
+      pairedReader: async input => collectPaired(input, id, '', () => clock, async (_, env, kind, key) => {
+        if (kind === 'worktree') return { ...trees, rows: [linkedTree] }
+        if (kind === 'agent') return { ...trees, rows: [sibling, reported ? { ...terminal, orcaSessionId: ownId } : terminal] }
+        reads.push(env, kind, key)
+        return { ...trees, rows: [tab] }
+      })
+    }), deactivate
+  }, { host })
+  try {
+    const read = async () => {
+      const snap = await worker.request('issues.snapshot')
+      const issue = snap.issues.find(i => i.repo === 'beta')!
+      const row = issue.agents.find(a => a.remoteHostId === id && a.agentKind === 'codex')!
+      for (const token of [terminal.paneKey, linkedTree.identityKey, ownId, sibling.orcaSessionId, 'not-to-retain']) {
+        assert.ok(!JSON.stringify(snap).includes(token))
+      }
+      assert.equal(row.paneKey, null)
+      assert.equal(row.terminalId, null)
+      assert.equal(row.sessionId, null)
+      assert.equal(row.rawState, 'waiting')
+      assert.equal(snap.sourceHealth.hosts?.find(h => h.id === id)?.state, 'paired')
+      return { row, check: (candidate: string) => worker.request('issues.compareSession', {
+        hostId: id, issueKey: issue.canonicalKey, sessionKey: row.sessionKey, observedAt: clock, candidate
+      }) }
+    }
+    const first = await read()
+    assert.equal(first.row.pairedSessionKnown, false)
+    assert.deepEqual(first.row.pairedTab, { index: 3, total: 4 })
+    assert.equal(await first.check(sibling.orcaSessionId), 'unverified')
+    assert.equal(await first.check(ownId), 'unverified')
+    clock += 30_000
+    reported = true
+    await worker.command('issue-monitor.refresh')
+    const second = await read()
+    assert.ok(first.row.sessionKey !== second.row.sessionKey)
+    assert.equal(second.row.pairedSessionKnown, true)
+    assert.equal(second.row.pairedTab, undefined)
+    assert.equal(await first.check(ownId), 'unverified')
+    assert.equal(await second.check(ownId), 'match')
+    assert.equal(await second.check(sibling.orcaSessionId), 'mismatch')
+    assert.deepEqual(reads, [id.slice(8), 'layout', linkedTree.identityKey])
+  } finally { await worker.deactivate() }
+})
+
+test('unavailable, incomplete, ambiguous or unrelated layouts supply no tab and do not degrade the host', async () => {
+  const layout = { ...trees, rows: [tab] }
+  for (const response of [null, { ...layout, runtimeId: 'another' }, { ...layout, covered: false },
+    { ...layout, truncated: true }, { ...layout, rows: [tab, tab] },
+    ...[{ worktreeId: 'other' }, { agent: 'claude' }, { paneKey: 'other:tab' }, { index: 0 }, { total: 2 },
+      { index: 1.5 }].map(change => ({ ...layout, rows: [{ ...tab, ...change }] }))]) {
+    const paired = await collectPaired(local, id, '', () => now, async (_, __, kind) =>
+      kind === 'worktree' ? { ...trees, rows: [linkedTree] }
+        : kind === 'agent' ? { ...trees, rows: [{ ...terminal, orcaSessionId: 'malformed' }] } : response)
+    const row = [...paired!.agents.values()].flat()[0]
+    assert.equal(row.pairedTab, undefined)
+    assert.equal(row.pairedSessionKnown, false)
+    assert.equal(paired?.host.state, 'paired')
+  }
+})
+
+test('layout reads are shared per tree and anonymous rows do not swap positions when agent order changes', async () => {
+  const second = { ...terminal, paneKey: 'private-tab-2:other-leaf' }
+  const tabs = [tab, { ...tab, paneKey: second.paneKey, index: 4 }]
+  let reads = 0
+  async function snapshot(rows: typeof terminal[]) {
+    const paired = await collectPaired(local, id, '', () => now, async (_, __, kind) => {
+      if (kind === 'worktree') return { ...trees, rows: [linkedTree] }
+      if (kind === 'agent') return { ...trees, rows }
+      reads++
+      return { ...trees, rows: tabs }
+    })
+    return [...paired!.agents.values()].flat()
+  }
+  const [a, b] = await snapshot([terminal, second])
+  const [nextB, nextA] = await snapshot([second, terminal])
+  assert.equal(a.pairedTab?.index, 3)
+  assert.equal(b.pairedTab?.index, 4)
+  assert.equal(a.sessionKey, nextA.sessionKey)
+  assert.equal(b.sessionKey, nextB.sessionKey)
+  assert.ok(a.sessionKey !== b.sessionKey)
+  const duplicate = await snapshot([terminal, terminal])
+  assert.equal(duplicate.length, 2)
+  assert.ok(duplicate.every(row => !row.pairedSessionKnown && !row.pairedTab))
+  assert.equal(reads, 2)
+})
+
+test('layout reads require a unique linked tree, a terminal pane and complete coverage', async () => {
+  let extra = 0
+  for (const [worktree, session, truncated] of [
+    [{ ...linkedTree, identityKey: '/private/path' }, terminal, false],
+    [{ ...linkedTree, linkedIssue: null, linkedWorkItem: null, linkedItems: [] }, terminal, false],
+    [linkedTree, { ...terminal, kind: 'chat' }, false],
+    [linkedTree, { ...terminal, paneKey: null }, false],
+    [linkedTree, terminal, true],
+    [linkedTree, { ...terminal, orcaSessionId: remoteAgent.orcaSessionId }, false]
+  ] as const) {
+    await collectPaired(local, id, '', () => now, async (_, __, kind) => {
+      if (kind === 'worktree') return { ...trees, rows: [worktree] }
+      if (kind === 'agent') return { ...trees, rows: [session], truncated }
+      extra++
+      return null
+    })
+  }
+  const duplicates = [linkedTree, { ...linkedTree, id: 'another-tree' }]
+  await collectPaired(local, id, '', () => now, async (_, __, kind) => {
+    if (kind === 'worktree') return { ...trees, rows: duplicates }
+    if (kind === 'agent') return { ...trees, rows: [terminal] }
+    extra++
+    return null
+  })
+  assert.equal(extra, 0)
+})
+
 test('mismatched runtimes, truncation, ambiguous tree IDs and missing responses are marked explicitly', async () => {
   for (const [ws, sessions, expected] of [
     [null, agents, 'unavailable'], [{ ...trees, runtimeId: local.runtimeId! }, agents, 'unavailable'],

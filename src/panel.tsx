@@ -36,7 +36,8 @@ import { dataDetails, refreshButton, syncFailure, syncSettings } from './data-st
 import { classifyIssue, GITHUB_FRESH_MS, type IssueStatus } from './domain/issue-status'
 import { agentMatchesSearch, agentStatus, providerName } from './domain/agent-display'
 import {
-  isolationNotice, createRemovalNotice, dismissAgentSelection, reconcileAgentSelection, detachedAgentRow, renderAgentRows, renderAgentStatus, treeDeletion
+  isolationNotice, createRemovalNotice, dismissAgentSelection, reconcileAgentSelection, hasRemoteDetails,
+  detachedAgentRow, renderAgentRows, renderAgentStatus, treeDeletion
 } from './agent-rows'
 import { pageOf, resetPages } from './pagination'
 import { matchTree, otherProjects, projectTrees, treeLocation, type MatchedTree } from './domain/project-trees'
@@ -446,7 +447,7 @@ function renderRepositoryGroups(
 }
 
 function issueView(issue: IssueGroup, status: IssueStatus, matches?: Set<string>) {
-  return disclosure('card:' + issue.canonicalKey, !!matches?.size || status.kind === 'attention' ||
+  return disclosure('card:' + issue.canonicalKey, !!matches?.size || hasRemoteDetails(issue) || status.kind === 'attention' ||
     (status.kind === 'progress' && status.reason !== 'checks'))
 }
 

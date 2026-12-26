@@ -4,7 +4,8 @@ import {
 } from 'orca'
 import { findAgentScope, type AgentScope } from './domain/agent-scope'
 import { hostLabel } from './host-view'
-import { localTarget, sharedTerminal, REMOTE_FRESH_MS } from './domain/hosts'
+import { localTarget, sharedTerminal } from './domain/hosts'
+import { remoteSessionAvailability } from './domain/remote-session'
 import { pageOf } from './pagination'
 import { artworkDirectory, productArtwork } from './domain/agent-artwork'
 import {
@@ -87,6 +88,12 @@ export function dismissAgentSelection() {
   set(feedback, null)
 }
 
+export function hasRemoteDetails(issue: IssueGroup) {
+  const choice = read(selection)
+  return choice?.step === 'detail' && choice.issueKey === issue.canonicalKey &&
+    issue.agents.some(a => a.remoteHostId && a.sessionKey === choice.targets[0]?.sessionKey)
+}
+
 // A confirmation interrupted by partial data must not reappear when discovery recovers.
 export function reconcileAgentSelection(snapshot: MonitorSnapshot) {
   if (read(prepared)) dismissAgentSelection()
@@ -97,6 +104,20 @@ export function reconcileAgentSelection(snapshot: MonitorSnapshot) {
     return
   }
   const issue = findAgentScope(snapshot, current.issueKey)
+  // A changed observation can explain why a read-only check stopped being
+  // available. Keep only this exact row open, never follow a reused pane.
+  if (issue && 'number' in issue && current.targets.length === 1) {
+    const [ref] = current.targets
+    const matches = issue.agents.filter(a => a.remoteHostId && a.sessionKey === ref.sessionKey)
+    if (matches.length === 1) {
+      const target = agentTarget(matches[0])
+      const check = remoteSessionAvailability(issue, matches[0], snapshot.sourceHealth.hosts ?? [], snapshot.generatedAt)
+      if (ref.revision !== target.revision || (current.comparison && current.comparison.at !== check.observedAt)) {
+        set(selection, { issueKey: current.issueKey, targets: [target], step: 'detail' })
+      }
+      return
+    }
+  }
   if (!issue || !current.targets.every((ref) =>
     issue.agents.some((a) => a.sessionKey === ref.sessionKey && agentTarget(a).revision === ref.revision)
   )) {
@@ -282,18 +303,17 @@ function staleReason(agent: AgentRecord, m: Messages) {
 function remoteDetails(issue: IssueGroup, agent: AgentRecord, snap: MonitorSnapshot, m: Messages, choice: Selection) {
   const hostId = agent.remoteHostId!
   const hosts = snap.sourceHealth.hosts ?? []
-  const host = hosts.find(h => h.id === hostId)
   const tree = issue.worktrees.find(w => w.workspaceId === agent.workspaceId && w.hostId === hostId)
-  const at = host?.observedAt
-  const current = host?.state === 'paired' && at && at <= snap.generatedAt &&
-    snap.generatedAt - at < REMOTE_FRESH_MS && tree && !tree.stale && agent.pairedSessionKnown && !isStale(agent)
+  const { observedAt: at, reason } = remoteSessionAvailability(issue, agent, hosts, snap.generatedAt)
+  const tab = reason === 'remoteNoId' ? agent.pairedTab : undefined
   const result = choice.comparison?.at === at ? choice.comparison : undefined
   return (
     <Stack gap="xs">
       <Text size="xs">{m.agent.remoteGuide}</Text>
       <Text size="xs" weight="medium">{[hostLabel(hostId, hosts, m), issue.host, issue.repoFullName,
         '#' + issue.number, tree?.name, providerName(agent)].filter(Boolean).join(' › ')}</Text>
-      {current ? (
+      {tab ? <Text size="xs">{m.agent.remoteTab(tab.index, tab.total)}</Text> : null}
+      {at !== undefined ? (
         <Stack gap="xs">
           <Text size="xs" muted>{m.agent.compareHint}</Text>
           <Input key={agent.sessionKey + ':' + at + ':' + (result?.attempt ?? 0)}
@@ -310,7 +330,8 @@ function remoteDetails(issue: IssueGroup, agent: AgentRecord, snap: MonitorSnaps
             {m.agent[result.result]}
           </Text> : null}
         </Stack>
-      ) : <Text size="xs" tone="warning">{m.agent.remoteExpired}</Text>}
+      ) : reason === 'remoteNoId' ? <Text size="xs" muted>{m.agent.remoteNoId}</Text>
+        : <Text size="xs" tone="warning">{m.agent[reason]}</Text>}
     </Stack>
   )
 }
