@@ -113,6 +113,27 @@ describe('GitHub issue identity and grouping (Issues #1 & #2)', () => {
     assert.ok(unlinked)
   })
 
+  test('only explicit main worktrees get the marker and linked ones stay under their issue', () => {
+    const scratch = SYNTHETIC_HOST_WORKSPACES.find(w => w.name === 'alpha-scratch')!
+    const linked = SYNTHETIC_HOST_WORKSPACES.find(w => w.name === 'beta-42-sync')!
+    const snap = buildSnapshot({}, {
+      cliWorktrees: SYNTHETIC_CLI_WORKTREES.map(t => ({
+        ...t, isMainWorktree: t.id === scratch.id || t.id === linked.id
+      }))
+    })
+    assert.equal(snap.unassignedWorkspaces.find(w => w.workspaceId === scratch.id)?.isMainWorktree, true)
+    assert.ok(snap.issues.find(i => i.repo === 'beta')?.worktrees.some(w => w.workspaceId === linked.id))
+    assert.ok(!snap.unassignedWorkspaces.some(w => w.workspaceId === linked.id))
+
+    const main = { ...scratch, name: 'main', branch: 'main' }
+    for (const isMainWorktree of [false, undefined]) {
+      const ordinary = buildSnapshot({}, {
+        hostWorkspaces: [main], cliWorktrees: [{ ...main, isMainWorktree }]
+      })
+      assert.ok(!ordinary.unassignedWorkspaces[0].isMainWorktree)
+    }
+  })
+
   test('never marks issues complete or drops them when host or CLI results are truncated', () => {
     const initial = reconcileSnapshot({
       now: SYNTHETIC_BASE_TIME,

@@ -19,7 +19,7 @@ const remoteAgent = {
   state: 'waiting', updatedAt: now - 5, title: 'not-to-retain', lastAssistantMessage: 'not-to-retain'
 }
 const trees = { runtimeId: 'paired-runtime', covered: true, truncated: false,
-  rows: [{ ...tree }, { ...tree, id: 'not-this-host', hostId: 'ssh:elsewhere' }] }
+  rows: [{ ...tree, isMainWorktree: true }, { ...tree, id: 'not-this-host', hostId: 'ssh:elsewhere' }] }
 const agents = { ...trees, rows: [remoteAgent, { ...remoteAgent, orcaSessionId: 'folder-agent',
   worktreeId: 'folder:example', folderName: 'Example folder' }] }
 
@@ -51,6 +51,7 @@ test('only pinned metadata survives, and foreign local IDs are never actionable'
   assert.equal(paired.host.state, 'paired')
   assert.equal(paired.host.agents, 2)
   assert.equal(paired.host.worktrees, 1)
+  assert.equal(paired.worktrees[0].isMainWorktree, true)
   assert.equal(paired.host.folderAgents, 1)
   assert.equal(paired.workspaces.length, 2)
   assert.ok(paired.workspaces.every(w => w.hostId === id && w.id !== tree.id))

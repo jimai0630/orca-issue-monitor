@@ -1876,6 +1876,27 @@ test('workspace fallback signals do not invent an agent or a linked issue', asyn
   assert.deepEqual(panel.errors, [])
 })
 
+test('worktree labels distinguish the main checkout, missing Issue links and ambiguous links in both languages', async () => {
+  const snap = buildSnapshot()
+  const scratch = snap.unassignedWorkspaces.find(w => w.reason === 'unlinked')!
+  const ambiguous = snap.unassignedWorkspaces.find(w => w.reason === 'ambiguous')!
+  snap.settings.showUnassignedByDefault = true
+  snap.unassignedWorkspaces = [
+    { ...scratch, name: 'trunk', isMainWorktree: true },
+    { ...scratch, name: 'main', workspaceId: 'ordinary', branch: 'main' },
+    { ...ambiguous, isMainWorktree: true }
+  ]
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'zh-CN' })
+  assert.ok(panel.find({ type: 'ListItem', text: /trunk.*主工作树/ }))
+  assert.ok(panel.find({ type: 'ListItem', text: /main.*未关联 Issue/ }))
+  assert.ok(panel.find({ type: 'ListItem', text: /ambiguous-99.*关联待核实/ }))
+  await panel.press({ text: 'EN' })
+  assert.ok(panel.find({ type: 'ListItem', text: /trunk.*Main worktree/ }))
+  assert.ok(panel.find({ type: 'ListItem', text: /main.*No linked issue/ }))
+  assert.ok(panel.find({ type: 'ListItem', text: /ambiguous-99.*Ambiguous link/ }))
+  assert.deepEqual(panel.errors, [])
+})
+
 test('a previously folded idle project reveals new activity and hides the other trees', async () => {
   const snap = buildSnapshot()
   const agent = snap.issues[0].agents[0]

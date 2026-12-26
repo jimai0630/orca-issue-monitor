@@ -282,6 +282,8 @@ function renderTree(row: MatchedTree, m: Messages, removalNotice: ReturnType<typ
     ...(ws.pullRequestNumbers ?? []).map(n => 'PR #' + n)]
     .filter(Boolean).join(' · ')
   const deletion = treeDeletion(ws, agentGroup.canonicalKey, m, snap)
+  const treeLabel = ws.reason === 'ambiguous' ? m.unassignedReasonAmbiguous
+    : ws.isMainWorktree ? m.mainWorktree : m.unassignedReasonUnlinked
   const scope = [hostLabel(row.host, snap.sourceHealth.hosts ?? [], m), !local && m.host.readOnly,
     m.host.agents(row.agents.length),
     row.suffix].filter(Boolean).join(' · ')
@@ -303,7 +305,7 @@ function renderTree(row: MatchedTree, m: Messages, removalNotice: ReturnType<typ
                   <Text size="xs" muted>{view.open ? '▾' : '▸'}</Text>
                   <Box shrink={false}>
                     <Text size="xs" tone={ws.reason === 'ambiguous' ? 'warning' : 'neutral'}>
-                      {ws.reason === 'ambiguous' ? m.unassignedReasonAmbiguous : m.unassignedReasonUnlinked}
+                      {treeLabel}
                     </Text>
                   </Box>
                   <Box grow minWidth={0}><Text size="xs" muted truncate>{scope}</Text></Box>

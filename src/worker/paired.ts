@@ -59,6 +59,7 @@ const projection = {
     'test(' + JSON.stringify(botHomePath.source) + ') else null end)}]}',
   worktree: 'def link: if type == "object" then {provider,type,number,title,url} else null end; ' +
     header + '[.result.worktrees[] | select(.hostId == "local") | {id,hostId,projectId,displayName,branch,lastActivityAt,linkedIssue,' +
+    'isMainWorktree:(.isMainWorktree == true),' +
     'identityKey:.identity.key,executionHostId:.identity.executionHostId,linkedWorkItem:(.linkedWorkItem|link),' +
     'linkedItems:[.linkedItems[]?|link|select(. != null)]}]}',
   agent: header + '[.result.agents[] | select(.hostId == "local") | {hostId,worktreeId,kind,paneKey,orcaSessionId,agent,state,updatedAt,' +
@@ -209,6 +210,7 @@ export async function collectPaired(
     result.workspaces.push({ id, name, hostId: pin, projectId, branch, path, kind: 'worktree' })
     const tree: CliWorktreeRecord = {
       id, hostId: pin, projectId, branch, path, displayName: name,
+      isMainWorktree: row.isMainWorktree === true,
       lastActivityAt: typeof row.lastActivityAt === 'number' ? row.lastActivityAt : null,
       linkedIssue: typeof row.linkedIssue === 'number' ? row.linkedIssue : null,
       linkedWorkItem: row.linkedWorkItem as CliWorktreeRecord['linkedWorkItem'],
