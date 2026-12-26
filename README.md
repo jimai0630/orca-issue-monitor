@@ -30,6 +30,8 @@ Use `#42` for an exact Issue number and `PR #107` for a linked pull request. Sea
 
 Expired sessions appear inline. Agent and worktree deletion have separate previews. The current Host API cannot safely execute either deletion. Click the trash icon on a local expired row to clear only that monitor record immediately, even after pane reuse or loss of the session ID. Undo restores the last record if its key is still free. Terminals and conversation history are preserved. See [agent controls and limitations](docs/agent-controls.md).
 
+For a paired host, open an agent under its Issue to compare the Orca session ID locally. If Orca has yet to report the ID, details can show the terminal's tab position as a search aid. Once the ID syncs, reopen details to check it. Remote terminals stay read-only.
+
 ## Screenshots (100% Synthetic Data)
 
 | Dark Theme (English — Workflow Stages & PR Readiness) | Light Theme (简体中文 — Bilingual UI & Delivery Status) |
