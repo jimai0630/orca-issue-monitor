@@ -32,11 +32,11 @@ import {
 import { workspaceScope } from './domain/agent-scope'
 import { byHost, hostKey, unknownHost } from './domain/hosts'
 import { hostLabel, hostPicker } from './host-view'
-import { dataDetails, dataIndicator, syncSettings } from './data-status'
+import { dataDetails, refreshButton, syncFailure, syncSettings } from './data-status'
 import { classifyIssue, GITHUB_FRESH_MS, type IssueStatus } from './domain/issue-status'
 import { agentMatchesSearch, agentStatus, providerName } from './domain/agent-display'
 import {
-  isolationNotice, createRemovalNotice, dismissAgentSelection, reconcileAgentSelection, renderAgentIdentity, renderAgentRows, renderAgentStatus, treeDeletion
+  isolationNotice, createRemovalNotice, dismissAgentSelection, reconcileAgentSelection, detachedAgentRow, renderAgentRows, renderAgentStatus, treeDeletion
 } from './agent-rows'
 import { pageOf, resetPages } from './pagination'
 import { matchTree, otherProjects, projectTrees, treeLocation, type MatchedTree } from './domain/project-trees'
@@ -453,7 +453,6 @@ function issueView(issue: IssueGroup, status: IssueStatus, matches?: Set<string>
 async function fetchSnapshot(force = false, localeOverride?: string): Promise<void> {
   if (force) dismissAgentSelection()
   set(refreshingAtom, true)
-  set(loadErrorAtom, null)
   const effectiveLocale = localeOverride ?? read(languageOverrideAtom) ?? env.locale
   try {
     const next = force
@@ -467,6 +466,7 @@ async function fetchSnapshot(force = false, localeOverride?: string): Promise<vo
         })
     reconcileAgentSelection(next)
     set(snapshotAtom, next)
+    set(loadErrorAtom, null)
   } catch (err) {
     set(loadErrorAtom, err instanceof Error ? err.message : String(err))
   } finally {
@@ -525,9 +525,12 @@ function toggleLocale(current: 'en' | 'zh-CN'): void {
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('issues.updated', (next) => {
+      // Agent events and evidence expiry also post snapshots. Only a new
+      // workspace read can clear the previous refresh request error.
+      const lastRead = read(snapshotAtom)?.sourceHealth.lastHostSyncAt
       reconcileAgentSelection(next)
       set(snapshotAtom, next)
-      set(loadErrorAtom, null)
+      if (next.sourceHealth.lastHostSyncAt !== lastRead) set(loadErrorAtom, null)
     })
   )
   void fetchSnapshot(false)
@@ -1021,6 +1024,7 @@ export default function IssueMonitorPanel() {
     visibleTrees, completedOnly, statuses, m, filtered.matchingSessions, removalNotice
   ) : null
   const dataScope = { snap, hosts, selected, coverage, unknown: tabCounts.unknown, restricted: !!selected || !!activeProject, m }
+  const failure = syncFailure(snap, loadError !== null, m)
   const changeHost = (id: string) => changeScope(projectFilter, id)
   const startOnly = statusFilter === 'start'
   const filterChips = []
@@ -1042,20 +1046,15 @@ export default function IssueMonitorPanel() {
       <Row justify="between" align="center" gap="xs">
         <Heading level={2}>{m.panelTitle}</Heading>
         <Row gap="xs" align="center">
-          {dataIndicator(dataScope, refreshing, !!loadError, sourceNoticeOpen || settingsOpen,
-            () => set(querySectionAtom, sourceNoticeOpen || settingsOpen ? null : 'snapshot'))}
+          <IconButton key="query:snapshot" icon="database" size="xs"
+            variant={sourceNoticeOpen || settingsOpen ? 'outline' : 'ghost'}
+            label={m.sourceStatusTooltip}
+            tooltip={failure ? m.sourceStatusTooltip + ' · ' + failure : m.sourceStatusTooltip}
+            onPress={() => set(querySectionAtom, sourceNoticeOpen || settingsOpen ? null : 'snapshot')} />
           <Button size="xs" variant="ghost" onPress={() => toggleLocale(locale)}>
             {m.languageToggleLabel}
           </Button>
-          <IconButton
-            icon="refresh"
-            size="xs"
-            variant="ghost"
-            label={refreshing ? m.refreshing : m.refresh}
-            tooltip={m.refresh}
-            disabled={refreshing}
-            onPress={() => void fetchSnapshot(true)}
-          />
+          {refreshButton(m, refreshing, !!failure, () => void fetchSnapshot(true))}
         </Row>
       </Row>
 
@@ -1306,19 +1305,7 @@ export default function IssueMonitorPanel() {
           description={m.detachedSectionDesc}
           open={detachedView.open} onChange={detachedView.onChange}
         >
-          <List label={m.detachedSectionTitle(detached.length)}>
-            {detachedView.open ? detachedPage.items.map((agent) => {
-              const { icon, label } = renderAgentIdentity(agent, m, snap)
-              return (
-                <ListItem key={agent.sessionKey} icon={icon}>
-                  <Row justify="between" align="center" gap="xs" wrap>
-                    {label}
-                    {renderAgentStatus(agent, m)}
-                  </Row>
-                </ListItem>
-              )
-            }) : null}
-          </List>
+          {detachedView.open ? detachedPage.items.map(agent => detachedAgentRow(agent, m, snap)) : null}
           {detachedView.open ? detachedPage.controls : null}
         </Collapsible>
       ) : null}

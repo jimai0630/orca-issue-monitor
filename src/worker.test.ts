@@ -288,3 +288,58 @@ test('reads omitted host display names without accepting arbitrary CLI arguments
   assert.deepEqual(data.hosts, [{ id: 'local', name: null }, { id: 'runtime:one', name: 'example' },
     { id: 'runtime:two', name: null }])
 })
+
+test('one 30s schedule shares refresh work, recovers after failure and stops at deactivation', async () => {
+  let tick!: () => Promise<void>
+  let scheduled = 0
+  let stopped = 0
+  let reads = 0
+  let release!: () => void
+  let started!: () => void
+  const slow = new Promise<void>(resolve => { release = resolve })
+  const reading = new Promise<void>(resolve => { started = resolve })
+  const worker = await mountWorker({
+    default: orca => activateWithOptions(orca, {
+      scheduleInterval: (run, ms) => {
+        assert.equal(ms, 30_000)
+        scheduled++
+        tick = run
+        return { dispose: () => { stopped++ } }
+      },
+      cliDiscoverer: async () => {
+        reads++
+        if (reads === 2) { started(); await slow }
+        if (reads === 3) throw new Error('private diagnostic')
+        return { status: 'ok', worktrees: [], truncated: false, omittedHosts: [], reason: null, observedAt: Date.now() }
+      }
+    }),
+    deactivate
+  }, { host: mockHost({ settings: { enableCliDiscovery: true },
+    results: { 'workspace.list': { workspaces: [], truncated: false } } }) })
+  try {
+    assert.equal(scheduled, 1)
+    assert.equal(reads, 1)
+    const pending = tick()
+    await reading
+    const manual = worker.request('issues.refresh', { reason: 'panel-button' })
+    const next = tick()
+    release()
+    await Promise.all([pending, manual, next])
+    assert.equal(reads, 2)
+    await tick()
+    assert.equal(reads, 3)
+    assert.equal(worker.posts.at(-1)?.event, 'issues.updated')
+    assert.equal((await worker.request('issues.snapshot')).sourceHealth.host, 'stale')
+    assert.equal(JSON.stringify(worker.posts).includes('private diagnostic'), false)
+    await tick()
+    assert.equal(reads, 4)
+    assert.equal((await worker.request('issues.snapshot')).sourceHealth.host, 'ok')
+    assert.equal(scheduled, 1)
+  } finally {
+    release()
+    await worker.deactivate()
+  }
+  assert.equal(stopped, 1)
+  await tick()
+  assert.equal(reads, 4)
+})
