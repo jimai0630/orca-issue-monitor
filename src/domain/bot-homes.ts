@@ -1,21 +1,29 @@
 import type { MonitorSnapshot, UnassignedWorkspace } from '../protocol'
 
-// Orca reserves ~/.orca/bots/<slug> for the Bot's own folder. Neither a
-// display name nor botOwned identifies it: Git development can be Bot-owned.
-export const botHomePath = /^(?:~|\/Users\/[^/]+|\/home\/[^/]+|\/root|[A-Za-z]:\/Users\/[^/]+)\/[.]orca\/bots\/[^/]+\/?$/
+// Shared with the paired jq filter. Scope the entire Bots folder to the
+// user's Orca home. Git worktrees and similarly named projects are separate.
+export const botHomePath = /^(?:~|\/Users\/[^/]+|\/home\/[^/]+|\/root|[A-Za-z]:\/Users\/[^/]+)\/[.]orca\/bots(?:\/(?![.]{1,2}(?:\/|$))[^/]+)*\/?$/
 
-export function isBotHome(ws: { kind: string; path: string; folderVerified?: true }) {
-  return ws.kind === 'folder' && !ws.folderVerified && botHomePath.test(ws.path.replace(/\\/g, '/'))
+export function isBotHome(ws: { kind: string; path: string; folderOutsideBots?: true }) {
+  return ws.kind === 'folder' && !ws.folderOutsideBots && botHomePath.test(ws.path.replace(/\\/g, '/'))
 }
 
-export function hiddenFolder(ws: UnassignedWorkspace) {
-  // Earlier paired snapshots only carried a label instead of a path. Wait
-  // for an identity-checked read before displaying these anonymous folders.
-  return isBotHome(ws) || (ws.kind === 'folder' && ws.workspaceId.startsWith('paired:') && !ws.folderVerified)
+// CLI isolation creates a probe with the same random suffix as its parent.
+// A repository name by itself is never evidence that a checkout is temporary.
+const cliProbePath = /^(?:~|\/Users\/[^/]+)\/Library\/Application Support\/orca\/chat-scratch\/[0-9a-f]{32}\/cli-isolation-([A-Za-z0-9_-]+)\/orca-probe-\1\/?$/
+
+export function hiddenWorkspace(ws: UnassignedWorkspace) {
+  if (ws.kind === 'worktree') {
+    return ws.hostId === 'local' && ws.reason === 'unlinked' && !ws.pullRequestNumbers?.length &&
+      (!ws.projectId || ws.projectId.startsWith('repo:')) && cliProbePath.test(ws.path)
+  }
+  // Paired snapshots carry a label in place of a path. Older folderVerified
+  // flags only ruled out direct children. Wait for a fresh full-scope check.
+  return isBotHome(ws) || (ws.workspaceId.startsWith('paired:') && !ws.folderOutsideBots)
 }
 
-export function filterCachedFolders(snapshot: MonitorSnapshot): MonitorSnapshot {
-  const hidden = snapshot.unassignedWorkspaces.filter(hiddenFolder)
+export function filterCachedWorkspaces(snapshot: MonitorSnapshot): MonitorSnapshot {
+  const hidden = snapshot.unassignedWorkspaces.filter(hiddenWorkspace)
   if (!hidden.length) return snapshot
   const hosts = snapshot.sourceHealth.hosts?.map(h => {
     const removed = hidden.filter(w => w.hostId === h.id)
@@ -31,7 +39,7 @@ export function filterCachedFolders(snapshot: MonitorSnapshot): MonitorSnapshot 
   })
   return {
     ...snapshot,
-    unassignedWorkspaces: snapshot.unassignedWorkspaces.filter(w => !hiddenFolder(w)),
+    unassignedWorkspaces: snapshot.unassignedWorkspaces.filter(w => !hiddenWorkspace(w)),
     sourceHealth: hosts ? { ...snapshot.sourceHealth, hosts } : snapshot.sourceHealth
   }
 }

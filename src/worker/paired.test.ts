@@ -349,6 +349,7 @@ test('paired folder identity is scoped, deduplicated and independent of display 
   assert.equal(paired?.host.agents, 2)
   assert.equal(paired?.host.folderAgents, 1)
   assert.equal(paired?.workspaces.filter(w => w.kind === 'folder').length, 1)
+  assert.equal(paired?.workspaces.find(w => w.kind === 'folder')?.folderOutsideBots, true)
   assert.equal(paired?.worktrees.length, 1)
   assert.ok(!JSON.stringify(paired).includes('folder:home'))
 })

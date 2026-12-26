@@ -3,7 +3,7 @@ import type { IsolationReply, IsolationRequest } from './protocol'
 import { collectPaired, compareSession, readHostPin, type PairedSnapshot } from './worker/paired'
 import { agentTarget, canDismissRecord } from './domain/agent-display'
 import { findAgentScope } from './domain/agent-scope'
-import { filterCachedFolders, isBotHome } from './domain/bot-homes'
+import { filterCachedWorkspaces, isBotHome } from './domain/bot-homes'
 import { REMOTE_FRESH_MS } from './domain/hosts'
 import type { Disposable, JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -564,7 +564,7 @@ export class IssueMonitorWorkerController {
         this.lastWorkflowSyncAt = wf.savedAt ?? null
       }
       if (isMonitorSnapshot(cachedSnap)) {
-        this.snapshot = markSnapshotStale(filterCachedFolders(cachedSnap))
+        this.snapshot = markSnapshotStale(filterCachedWorkspaces(cachedSnap))
         delete this.snapshot.isolation
         this.snapshot.agentArtwork = this.agentArtwork
       }

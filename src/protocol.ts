@@ -216,7 +216,8 @@ export interface WorktreeSummary {
 }
 
 export interface UnassignedWorkspace {
-  folderVerified?: true
+  // Only set after a paired folder's real path was checked against the whole Bots directory.
+  folderOutsideBots?: true
   isMainWorktree?: boolean
   workspaceId: string
   kind: 'worktree' | 'folder'

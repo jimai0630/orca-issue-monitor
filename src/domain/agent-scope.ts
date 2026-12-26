@@ -1,5 +1,5 @@
 import type { IssueGroup, MonitorSnapshot, UnassignedWorkspace } from '../protocol'
-import { hiddenFolder } from './bot-homes'
+import { hiddenWorkspace } from './bot-homes'
 import { hostKey } from './hosts'
 
 // Use the existing action envelope, with a disjoint key for a single workspace.
@@ -23,7 +23,7 @@ export function findAgentScope(snapshot: MonitorSnapshot, key: string): AgentSco
   if (typeof key !== 'string') return
   if (!key.startsWith('workspace:')) return snapshot.issues.find(i => i.canonicalKey === key)
   const matches = snapshot.unassignedWorkspaces.filter(w => workspaceKey(w) === key)
-  if (matches.length !== 1 || hiddenFolder(matches[0])) return
+  if (matches.length !== 1 || hiddenWorkspace(matches[0])) return
   const ws = matches[0]
   if (snapshot.issues.some(i => i.worktrees.some(t =>
     t.hostId === ws.hostId && t.workspaceId === ws.workspaceId))) return
