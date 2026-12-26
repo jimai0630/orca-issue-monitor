@@ -340,6 +340,70 @@ describe('Concurrent session discovery', () => {
   })
 })
 
+test('Codex reporting its session ID 521 ms later in the same pane leaves no stale startup row (#31)', () => {
+  const tracker = new ActivityTracker()
+  const pane = { workspaceId: 'w', terminalId: 't', paneKey: 'p', state: 'working' as const }
+  tracker.applyEvent({ ...pane, receivedAt: 1010, mainAgent: { state: 'working', stateStartedAt: 1000 } })
+  tracker.reconcileWorkspaceAgents('w', [
+    { terminalId: 't', title: 'Codex', agent: 'codex', state: 'working', stateStartedAt: 1000 }
+  ], 1100, true)
+  tracker.applyEvent({ ...pane, sessionId: 'A', receivedAt: 1531,
+    mainAgent: { state: 'working', stateStartedAt: 1521 } })
+
+  assert.deepEqual(tracker.getAll().map(a => [a.sessionId, a.stateStartedAt, agentStatus(a)]),
+    [['A', 1521, 'running']])
+  assert.equal(tracker.applyEvent({ ...pane, receivedAt: 1600,
+    mainAgent: { state: 'working', stateStartedAt: 1000 } }).reason, 'late-event')
+  tracker.reconcileWorkspaceAgents('w', [{ sessionId: 'A', terminalId: 't', title: 'Codex',
+    agent: 'codex', state: 'waiting', stateStartedAt: 2000 }], 2100, true)
+  assert.deepEqual(tracker.getForWorkspace('w').map(a => [a.sessionId, agentStatus(a)]), [['A', 'waiting']])
+})
+
+test('a unique list entry can supply a delayed ID without changing pane ownership', () => {
+  const tracker = new ActivityTracker()
+  const pane = { workspaceId: 'w', terminalId: 't', paneKey: 'p', state: 'working' as const }
+  const row = { terminalId: 't', agent: 'codex', title: 'Codex', state: 'working' as const, stateStartedAt: 1000 }
+  tracker.applyEvent({ ...pane, receivedAt: 1000 })
+  tracker.reconcileWorkspaceAgents('w', [row], 1020, true)
+  const identified = { ...row, sessionId: 'A', stateStartedAt: 1521 }
+  tracker.reconcileWorkspaceAgents('w', [identified], 1600, true)
+  assert.deepEqual(tracker.getAll().map(a => [a.sessionId, a.paneKey, a.lastOutcome]), [['A', 'p', null]])
+  tracker.applyEvent({ ...pane, terminalId: 'another', sessionId: 'B', receivedAt: 1700 })
+  assert.deepEqual(tracker.getAll().map(a => [a.sessionId, a.paneReused]), [['B', false], ['A', true]])
+})
+
+test('a startup timestamp alone cannot bridge a pane change, provider conflict or unrelated turn', () => {
+  const pane = { workspaceId: 'w', terminalId: 't', paneKey: 'p', state: 'working' as const }
+  const row = { terminalId: 't', agent: 'codex', title: 'Codex', state: 'working' as const, stateStartedAt: 1000 }
+  for (const change of [{ paneKey: 'other' }, { workspaceId: 'other' }, { receivedAt: 60_000 },
+    { state: 'done' as const }, { terminalId: 'other' }]) {
+    const tracker = new ActivityTracker()
+    tracker.applyEvent({ ...pane, receivedAt: 1000 })
+    tracker.applyEvent({ ...pane, receivedAt: 1521, sessionId: 'A', ...change })
+    assert.equal(tracker.getAll().length, 2)
+  }
+  for (const conflict of ['provider', 'ambiguous', 'older-list', 'partial']) {
+    const tracker = new ActivityTracker()
+    tracker.applyEvent({ ...pane, receivedAt: 1000 })
+    tracker.reconcileWorkspaceAgents('w', [row], 1010, true)
+    const next = { ...row, sessionId: 'A', agent: conflict === 'provider' ? 'claude' : 'codex', stateStartedAt: 1521 }
+    tracker.reconcileWorkspaceAgents('w', conflict === 'ambiguous' ? [next, { ...next, sessionId: 'B' }] : [next],
+      conflict === 'older-list' ? 990 : 1600, conflict !== 'partial')
+    assert.ok(tracker.getAll().some(a => !a.sessionId && a.agentKind === 'codex'))
+  }
+})
+
+test('an identified event with the same timestamp still publishes the change of identity', () => {
+  const tracker = new ActivityTracker()
+  const pane = { workspaceId: 'w', terminalId: 't', paneKey: 'p', state: 'working' as const, receivedAt: 1000,
+    mainAgent: { state: 'working' as const, stateStartedAt: 1000 } }
+  tracker.applyEvent(pane)
+  const identified = { ...pane, sessionId: 'A' }
+  assert.equal(tracker.applyEvent(identified).applied, true)
+  assert.equal(tracker.applyEvent(identified).reason, 'duplicate')
+  assert.deepEqual(tracker.getAll().map(a => a.sessionId), ['A'])
+})
+
 test('only a proven continuation of the same anonymous turn can acquire a session ID', () => {
   const anonymous = { terminalId: 't', title: 'Example', agent: 'codex',
     state: 'working' as const, stateStartedAt: 100 }

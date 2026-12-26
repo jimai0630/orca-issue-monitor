@@ -8,6 +8,10 @@ import type {
 
 export type RawAgentStatusEvent = PluginEvents['agent.status.changed']
 
+// The first identified working signal can start slightly after the terminal's
+// provisional signal. Never use this tolerance for results or named sessions.
+const STARTUP_SKEW_MS = 2_000
+
 export interface HostAgentListItem {
   terminalId: string | null
   title: string | null
@@ -207,19 +211,33 @@ export class ActivityTracker {
 
   // A terminal handle or title alone is never enough to merge two histories.
   private adoptAnonymousTurn(key: string, workspaceId: string | null, terminalId: string | null,
-    state: HostAgentListItem['state'], startedAt: number, kind?: string | null) {
-    if (!workspaceId || !terminalId || !key.startsWith('session:') || !(startedAt > 0) ||
-        this.sessions.has(key)) return
+    state: HostAgentListItem['state'], startedAt: number, observedAt: number,
+    { paneKey, kind }: { paneKey?: string | null; kind?: string | null }): boolean {
+    if (!workspaceId || !terminalId || !key.startsWith('session:') || !Number.isFinite(startedAt) || startedAt <= 0 ||
+        this.sessions.has(key)) return false
     const oldKey = buildSessionKey({ workspaceId, terminalId })
     const old = this.sessions.get(oldKey)
     if (!old?.live || old.stale || old.paneReused || old.sessionId || old.rawState !== state ||
-        this.terminalOccupants.get(terminalId) !== oldKey || old.stateStartedAt !== startedAt ||
-        (kind && old.agentKind && kind !== old.agentKind)) return
+        old.workspaceId !== workspaceId || old.terminalId !== terminalId || old.lastObservedAt > observedAt ||
+        this.terminalOccupants.get(terminalId) !== oldKey ||
+        (old.paneKey && this.paneOccupants.get(old.paneKey) !== oldKey)) return false
+    if (paneKey && old.paneKey && old.paneKey !== paneKey) return false
+    if (kind && old.agentKind && old.agentKind !== kind) return false
+    if (old.stateStartedAt !== startedAt) {
+      // Events identify the pane. A unique agents.list row can instead
+      // corroborate the provider. Do not infer continuity across a state change.
+      const samePane = paneKey && old.paneKey === paneKey
+      const sameKind = kind && old.agentKind === kind
+      if (state !== 'working' || old.taskTitle || (!samePane && !sameKind) ||
+          !old.stateStartedAt || old.stateStartedAt <= 0 || startedAt < old.stateStartedAt ||
+          startedAt - old.stateStartedAt > STARTUP_SKEW_MS) return false
+    }
     this.release(old)
     this.sessions.delete(oldKey)
     this.sessions.set(key, { ...old, sessionKey: key, sessionId: key.slice('session:'.length) })
     this.terminalOccupants.set(terminalId, key)
     if (old.paneKey) this.paneOccupants.set(old.paneKey, key)
+    return true
   }
 
   needsMetadata(key: string): boolean {
@@ -286,13 +304,13 @@ export class ActivityTracker {
         return { applied: false, reason: 'late-event', sessionKey, paneReusedSessionKey: null }
       }
     }
-    if (event.mainAgent) {
-      this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, effectiveState, stateStartedAt)
-    }
+    const adopted = (event.mainAgent || effectiveState === 'working') &&
+      this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, effectiveState, stateStartedAt,
+        event.receivedAt, { paneKey })
     const existing = this.sessions.get(sessionKey)
     if (existing) {
       if (
-        existing.live && !existing.stale && !existing.paneReused &&
+        !adopted && existing.live && !existing.stale && !existing.paneReused &&
         existing.lastObservedAt === event.receivedAt &&
         existing.rawState === effectiveState &&
         existing.lastOutcome === outcome &&
@@ -400,7 +418,12 @@ export class ActivityTracker {
       const sessionKey = buildSessionKey({ sessionId, workspaceId, terminalId })
       seenKeys.add(sessionKey)
       if (this.dismissedTurn(sessionKey, workspaceId, item.stateStartedAt, item.state)) continue
-      this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, item.state, item.stateStartedAt, item.agent)
+      if (complete && sessionId && terminalId && this.terminalOccupants.get(terminalId)?.startsWith('terminal:') &&
+          !agents.some(other => other !== item &&
+            (other.terminalId?.trim() === terminalId || other.sessionId?.trim() === sessionId))) {
+        this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, item.state, item.stateStartedAt,
+          observedAt, { kind: item.agent })
+      }
       const existing = this.sessions.get(sessionKey)
       if (existing?.live && (existing.lastObservedAt > observedAt ||
           supersededBy(existing, item.state, item.stateStartedAt))) {
@@ -565,6 +588,28 @@ export class ActivityTracker {
 
   getAll(): AgentRecord[] {
     return sortAgents(Array.from(this.sessions.values()))
+  }
+
+  // Older caches can contain both a superseded startup row and its identified
+  // occupant, already several turns later. Hide only a corroborated placeholder
+  // in the snapshot. Keep the raw cache and never copy history onto the occupant.
+  getForSnapshot(): AgentRecord[] {
+    const byPane = new Map<string, AgentRecord | null>()
+    for (const row of this.sessions.values()) {
+      if (!row.paneKey || !row.sessionId) continue
+      // Multiple identified occupants mean actual reuse. Preserve all history.
+      byPane.set(row.paneKey, byPane.has(row.paneKey) ? null : row)
+    }
+    return this.getAll().filter(old => {
+      if (!old.paneReused || !old.stale || old.live || old.sessionId || old.terminalId ||
+          !old.paneKey || !old.workspaceId || !old.agentKind || old.rawState !== 'working' ||
+          old.taskTitle || old.turnEnded || old.lastOutcome) return true
+      const current = byPane.get(old.paneKey)
+      if (!current?.live || current.stale || current.paneReused || !current.terminalId ||
+          current.workspaceId !== old.workspaceId || current.agentKind !== old.agentKind ||
+          current.lastObservedAt < old.lastObservedAt) return true
+      return old.sessionKey !== buildSessionKey({ workspaceId: current.workspaceId, terminalId: current.terminalId })
+    })
   }
 
   getForWorkspace(workspaceId: string): AgentRecord[] {

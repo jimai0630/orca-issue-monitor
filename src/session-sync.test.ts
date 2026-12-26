@@ -7,14 +7,17 @@ import {
 } from './fixtures/discovery-fixtures'
 import { activateWithOptions, deactivate } from './worker'
 import { agentStatus } from './domain/agent-display'
+import { ActivityTracker } from './domain/activity'
+import type { AgentRecord } from './protocol'
 
 const alpha = 'repo-alpha::/synthetic/wt/alpha-42-api'
 const beta = 'repo-beta::/synthetic/wt/beta-42'
 const context = { workspaceId: alpha, branch: 'test', displayName: 'A', terminals: [] }
 
-async function start(cliTrees = worktrees) {
+async function start(cliTrees = worktrees, cached?: AgentRecord[]) {
   let online = true
   const host = mockHost({
+    storage: cached && { 'issueMonitor.agents.v1': { agents: cached.map(a => ({ ...a })) } },
     settings: { language: 'en', enableCliDiscovery: true },
     results: {
       'workspace.list': { workspaces, truncated: false },
@@ -37,6 +40,45 @@ async function start(cliTrees = worktrees) {
   }, { host })
   return { host, worker, disconnect: () => { online = false } }
 }
+
+test('restart hides only corroborated anonymous startup rows, even after the live turn changed', async () => {
+  const row = agents[beta][0]
+  const pane = { workspaceId: beta, terminalId: row.terminalId!, paneKey: 'p', state: 'working' as const }
+  const original = new ActivityTracker()
+  original.applyEvent({ ...pane, receivedAt: base - 120_000 })
+  const placeholder = { ...original.getAll()[0], agentKind: 'codex', terminalId: null,
+    live: false, stale: true, paneReused: true, activityState: 'unknown' as const }
+  original.applyEvent({ ...pane, sessionId: row.sessionId!, receivedAt: base - 119_479 })
+  const named = { ...original.getAll()[0], agentKind: 'codex' }
+  const history = { ...placeholder, sessionKey: 'session:prior', sessionId: 'prior' }
+  const cases: [AgentRecord[], number][] = [
+    [[placeholder], 1],
+    [[{ ...placeholder, agentKind: 'claude' }], 2],
+    [[{ ...placeholder, paneKey: 'other' }], 2],
+    [[{ ...placeholder, sessionKey: 'terminal:other:t' }], 2],
+    [[{ ...placeholder, taskTitle: 'Distinct task' }], 2],
+    [[{ ...placeholder, rawState: 'done', turnEnded: true, lastOutcome: 'success' }], 2],
+    [[history], 2],
+    [[history, placeholder], 3]
+  ]
+  for (const [older, expected] of cases) {
+    const { worker, host } = await start(worktrees, [...older, named])
+    try {
+      const issue = async () => (await worker.request('issues.snapshot')).issues.find(i => i.repo === 'beta')!
+      const current = await issue()
+      assert.equal(current.agents.length, expected)
+      assert.equal(current.worktrees[0].agents.length, expected)
+      assert.equal(agentStatus(current.agents[0]), 'idle')
+      assert.equal(current.agents[0].lastOutcome, null)
+      await worker.command('issue-monitor.refresh')
+      assert.equal((await issue()).agents.length, expected)
+      const stored = host.data().storage['issueMonitor.agents.v1'] as { agents: AgentRecord[] }
+      assert.equal(stored.agents.filter(a => a.workspaceId === beta).length, older.length + 1)
+      assert.deepEqual(host.callsOf('terminal.close'), [])
+      assert.deepEqual(host.callsOf('terminal.focus'), [])
+    } finally { await worker.deactivate() }
+  }
+})
 
 test('the worker publishes current turn results without ever marking the linked issue complete', async () => {
   const { host, worker } = await start()

@@ -805,7 +805,7 @@ export class IssueMonitorWorkerController {
   private rebuildSnapshotFromState(localHistoryChange?: { record: AgentRecord; restore: boolean }): MonitorSnapshot {
     const agentsByWorkspace = new Map<string, AgentRecord[]>()
     for (const [hostId, tracker] of [['local', this.tracker] as const, ...this.remoteTrackers]) {
-      for (const agent of tracker.getAll()) {
+      for (const agent of tracker.getForSnapshot()) {
         if (!agent.workspaceId || agent.detached || this.workspaceHosts.get(agent.workspaceId) !== hostId) continue
         const list = agentsByWorkspace.get(agent.workspaceId) ?? []
         list.push(agent)
