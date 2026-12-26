@@ -12,7 +12,7 @@
 | Setting | Default | Description |
 | --- | --- | --- |
 | `language` | `"auto"` | Follow Orca locale, or force `"en"` / `"zh-CN"`. You can also toggle quickly from the panel header. |
-| `enableCliDiscovery` | `true` | Runs `orca worktree list --limit 200 --json` read-only to read linked GitHub issues. |
+| `enableCliDiscovery` | `true` | Reads linked GitHub issues and enables [one-click close](agent-controls.md) for verified idle agents in dedicated local terminals. |
 | `cliPath` | `""` | Custom path to `orca` if it is not on `PATH`. |
 | `showUnassignedByDefault` | `false` | Expand unlinked/ambiguous workspaces by default. |
 | `enableWorkflowFeed` | `false` | Opt-in local workflow feed (`schemaVersion: 1`). |
@@ -48,6 +48,10 @@
 ### "Could not focus target directly" (Pane Reused / Missing Session)
 - **Cause**: The original terminal pane was closed or reused by a different agent session. Issue Monitor refuses to jump into a replacement agent to avoid sending you to the wrong conversation.
 - **Fix**: Click **Open workspace** in the warning banner, or click **Refresh** to reload current live terminals.
+
+### Idle terminal close
+
+Closing requires a current local Git worktree, an unshared terminal tab, the local Orca CLI and `/usr/bin/jq`. If verification fails, refresh the list and check that the row still shows **Idle**. If the result is unknown, check the original terminal in Orca before taking any further action. The monitor does not retry the close.
 
 ### Checking Worker Logs
 ```sh

@@ -85,7 +85,9 @@ Orca 的 `agents.list` 不含回合结果。面板只接受 `agent.status.change
 - 点击可定位的会话行或行尾空心准星，核验成功后直接切换到原会话。等待输入或受阻时可以回原对话，面板不会代为答复。
 - 悬停或用键盘聚焦详情、重新检测和垃圾桶图标可查看操作提示。点「详情」可展开或收起原名、分支和最近观测时间。无法定位时，点击行主体也只展开或收起详情。
 - 定位空闲会话时会额外核对原终端、回合开始时间和空闲状态。无法确认时请重新检测。回合结束并不代表终端已关闭或 Issue 已完成。
-- Agent 垃圾桶和工作树垃圾桶分别显示各自的目标与影响。当前宿主无法按会话及回合原子关闭独立终端，插件也没有关闭权限。即使是空闲 Agent，「关闭并移除」也保持禁用。运行中、待确认、身份不明和复用窗格受保护。
+- **本机「空闲」行点一次垃圾桶即可关闭独立终端，无需确认，无法撤销。** 保留历史对话、工作树、分支和其他会话。仅支持已启用本机 CLI 发现、可核实的 Git 工作树。需要本机 Orca CLI 和 `/usr/bin/jq`。运行中、待确认、已成功或失败、远端、共享标签页以及身份不明的会话均不执行关闭。
+- 插件会复查本机运行时、工作树、终端实例、会话和空闲回合。发现变化时取消关闭。Orca 无法在关闭的同一操作中核对回合，最后一次检查后若立即开始新回合，仍可能中断该回合。请避免同时在目标终端发起任务。
+- 核实原终端退出、会话不再占用终端后，插件移除对应监控行。若提示关闭结果未知，请在 Orca 查看原终端，插件不会自动重试。已关闭但监控状态尚未核实时请刷新列表。
 - 本机 Issue 和未关联工作树的已过期行，点垃圾桶立即清除单条监控记录，保留终端、历史对话、工作树和分支。无需先重检或确认，即使旧窗格已复用或会话标识丢失也可清除。插件只比对本机工作树、记录键和版本，不请求终端。仍在活动但因采集失败暂时失去状态的行受保护。
 - 点「撤销」可恢复最近清除的一条记录。新活动占用同一记录键时无法覆盖，恢复旧行也不会改变当前窗格。下一次清除或插件重启后旧撤销失效。缓存写入失败时面板会提示。
 - 本机 Git 工作树的垃圾桶展示目录、分支和会话影响。当前插件接口不能保证主工作区、未保存文件、运行中及待确认任务的保护，删除按钮禁用。不会调用 CLI 强删、停止任务或删除分支。主机未识别及配对端保持只读。
@@ -96,12 +98,12 @@ Orca 1.4.320 exposes category icons to plugins and keeps its provider components
 
 Orca Host API 1.10 supports workspace-specific `agents.list`. Selecting an idle row or its focus icon compares the selected turn with fresh workspace, terminal and agent lists. A missing or ambiguous identity, a changed turn, a reused pane or incomplete host evidence blocks this handoff. Earlier hosts cannot verify it. Recheck the foreground terminal in Orca before closing it manually.
 
-The host's `terminal.close` requires `terminal:send`, can stop a running process, and takes only a terminal ID. It cannot atomically verify the expected session and turn. The monitor uses only `terminal.focus` under the existing `workspace:write` grant.
+The trash icon closes only an agent shown as **Idle** in a dedicated local worktree terminal. One click starts verification without a confirmation dialog. The worker requires local CLI discovery and checks the Host API session and turn twice. It matches the local CLI runtime and worktree, verifies a unique session on the same pane, and checks the terminal instance and PTY twice before issuing one scoped `orca terminal close`. The Host API's `terminal.close` requires `terminal:send` and is unused. Neither interface offers an atomic check of the session and turn at close time. A turn started immediately after the final check could be interrupted.
 
-Worktree removal is unavailable through the Host API. CLI removal can stop sessions before reporting failure. The monitor does not invoke it. Agent and worktree deletion previews cannot execute those actions. For expired local rows the trash icon clears a single monitor record immediately. It checks the local record revision without querying the terminal. Pane reuse or a missing session ID does not block cleanup. Undo never takes ownership of a reused pane or replaces a new record.
+After a close, the worker verifies the exit and session locations before removing the row. It never automatically retries a close. Check the terminal in Orca if the result is unknown. Closing a terminal cannot be undone. Worktree removal remains disabled. For expired local rows, the trash icon clears a single monitor record immediately. It checks the local record revision without querying the terminal. Pane reuse or a missing session ID does not block cleanup. Undo never takes ownership of a reused pane or replaces a new record.
 
 ## Local isolation checks / 本机隔离验证
 
-The normal entry point registers no execution handler for the trash previews. An isolated development run may inject a short-lived adapter at worker activation for a single disposable local Git worktree. No setting, cached snapshot, title or path can grant this access. An adapter must independently verify the exact local runtime, checkout instance, Git safety, session, terminal incarnation, idle turn and exit or removal. The panel only submits the selected row and a single-use confirmation. Treat ambiguous results as locked until independently verified.
+An isolated development run may replace the regular one-click action with a short-lived test adapter at worker activation for a single disposable local Git worktree. No setting, cached snapshot, title or path can grant this test access. An adapter must independently verify the exact local runtime, checkout instance, Git safety, session, terminal incarnation, idle turn and exit or removal. Only this test flow uses a single-use confirmation. Treat ambiguous results as locked until independently verified.
 
-本机隔离验证沿用常规列表的垃圾桶。仅当开发实例临时绑定专用测试对象时，才显示隔离标识并允许单独确认。关闭终端和移除工作树都不可撤销。核实原终端退出后，清除对应监控行，保留同回合的防重现标记。核实工作树移除后，释放该实例的对应标记。若操作已经核实但缓存回读异常，显示缓存未核实并停止后续执行。过期记录的「仅清除记录」和撤销仍走独立流程。常规入口不加载执行器，不保存验证资格。
+开发实例临时绑定专用测试对象后，面板显示隔离标识，暂停普通的一键关闭，改用单独确认。关闭终端和移除工作树都不可撤销。核实原终端退出后，清除对应监控行，保留同回合的防重现标记。核实工作树移除后，释放该实例的对应标记。若操作已经核实但缓存回读异常，显示缓存未核实并停止后续执行。过期记录的「仅清除记录」和撤销仍走独立流程。常规入口不加载隔离测试适配器，不保存验证资格。

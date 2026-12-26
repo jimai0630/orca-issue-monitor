@@ -40,7 +40,7 @@ export function isEndedTurn(agent: AgentRecord): boolean {
     Number.isFinite(agent.stateStartedAt) && (agent.stateStartedAt ?? 0) > 0
 }
 
-// Presentation only. Issue grouping and action eligibility use the underlying activity.
+// Issue grouping uses the underlying activity. One-click close also requires the Idle label.
 export function agentStatus(agent: AgentRecord) {
   if (isStale(agent)) return 'stale'
   if (agent.activityState === 'waiting' || agent.activityState === 'blocked') return 'waiting'
@@ -54,11 +54,19 @@ export function agentStatus(agent: AgentRecord) {
 
 export function agentTarget(agent: AgentRecord) {
   const revision = JSON.stringify([
-    agent.workspaceId, agent.sessionId, agent.terminalId, agent.paneKey,
+    agent.workspaceId, agent.sessionId, agent.terminalId, agent.paneKey, agent.agentKind,
     agent.rawState, agent.activityState, agent.stateStartedAt, agent.lastObservedAt,
     agent.live, agent.stale, agent.paneReused, agent.turnEnded, agent.lastOutcome, agent.outcomeStartedAt
   ])
   return { sessionKey: agent.sessionKey, revision }
+}
+
+export function canCloseIdle(agent: AgentRecord, snapshot: MonitorSnapshot) {
+  const health = snapshot.sourceHealth
+  return !snapshot.isolation && snapshot.settings.enableCliDiscovery && hasCompleteHost(snapshot) &&
+    (health.cli === 'ok' || health.cli === 'partial') && !health.cliTruncated &&
+    !health.omittedHosts.includes('local') && !agent.remoteHostId && hasLiveIdentity(agent) &&
+    !!agent.agentKind && !isTerminal(agent) && isEndedTurn(agent) && agentStatus(agent) === 'idle'
 }
 
 export function compactAgentName(agent: AgentRecord, issue?: IssueGroup): string {

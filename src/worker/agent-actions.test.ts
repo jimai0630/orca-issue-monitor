@@ -28,7 +28,7 @@ function receipt(result: AgentActionReply) {
   return { undoId: result.undoId }
 }
 
-async function setup(rows: HostAgentListItem[] = [beta]) {
+async function setup(rows: HostAgentListItem[] = [beta], closeCli?: (args: string[]) => Promise<unknown>) {
   let runtime!: OrcaWorkerApi
   const state = {
     rejectCache: false, cliUnavailable: false,
@@ -59,10 +59,13 @@ async function setup(rows: HostAgentListItem[] = [beta]) {
         return orca.storage.set(key, value)
       } } }
       return activateWithOptions(scoped, {
+        closeCli,
         now: () => SYNTHETIC_BASE_TIME,
         cliDiscoverer: async () => ({
+          runtimeId: 'runtime', hosts: [{ id: 'local', name: null }],
           status: state.cliUnavailable ? 'unavailable' : state.partial || state.omittedHosts.length ? 'partial' : 'ok',
-          worktrees: state.cliUnavailable ? null : SYNTHETIC_CLI_WORKTREES, truncated: state.partial,
+          worktrees: state.cliUnavailable ? null : SYNTHETIC_CLI_WORKTREES.map(w => w.id === workspace ?
+            { ...w, identity: { key: 'wt2:local:example', executionHostId: 'local' } } : w), truncated: state.partial,
           omittedHosts: state.omittedHosts, reason: null, observedAt: SYNTHETIC_BASE_TIME
         })
       })
@@ -84,6 +87,134 @@ async function setup(rows: HostAgentListItem[] = [beta]) {
 }
 
 describe('Agent actions against a synthetic host', () => {
+  async function closeScenario(withStartupRow = false) {
+    const issued: string[][] = []
+    const handle = 'term_idle'
+    const tab = { handle, tabId: 'tab', leafId: 'leaf', ptyId: 'pty', incarnationId: 'instance',
+      executionHostId: 'local', worktreeId: workspace, worktreePath: '/synthetic/wt/beta-42',
+      connected: true, writable: true, orphaned: false, agentIdentity: 'codex' }
+    const a = { orcaSessionId: 'example-id', hostId: 'local', worktreeId: workspace, paneKey: 'tab:leaf',
+      state: 'done', mainAgentState: 'done', updatedAt: beta.stateStartedAt, agent: 'codex', kind: 'terminal' }
+    const tree = { id: workspace, path: tab.worktreePath, branch: 'refs/heads/fix/issue-42-sync', hostId: 'local',
+      identity: { executionHostId: 'local', key: 'wt2:local:example' } }
+    let fault = ''
+    let closed = false
+    let probes = 0
+    const runner = async (args: string[]) => {
+      const cmd = args.slice(0, 2).join(' ')
+      const scope = { truncated: fault === 'partial', hostScope: {
+        hostIds: fault === 'invalid-scope' ? 'local' : ['local'], omittedHostIds: ['remote'] } }
+      let result
+      if (cmd === 'worktree show') result = { worktree: { ...tree, hostId: fault === 'remote' ? 'other' : 'local' } }
+      if (cmd === 'terminal list') {
+        probes++
+        const current = fault === 'reused' && probes > 1 ? { ...tab, incarnationId: 'another' } : tab
+        result = { ...scope, terminals: closed ? [] : fault === 'shared' ? [tab, { ...tab, handle: 'other' }] : [current] }
+      }
+      if (cmd === 'agent list') result = { ...scope, agents: [{ ...a, state: fault === 'busy' ? 'working' : 'done' }] }
+      if (cmd === 'agent show') {
+        if (fault === 'late') state.rows[0] = { ...state.rows[0], state: 'working' }
+        if (fault === 'provider') state.rows[0] = { ...state.rows[0], agent: 'other' }
+        result = { orcaSessionId: a.orcaSessionId, places: closed && fault === 'invalid-places' ? '' :
+          closed && fault !== 'still-live' ? [] :
+          fault === 'many' ? [a, a] : [{ ...a, mainAgentState: fault === 'waiting' ? 'waiting' : 'done' }] }
+      }
+      if (cmd === 'terminal close') {
+        issued.push(args)
+        if (fault === 'timeout') throw Error('outcome unknown')
+        closed = true
+        state.rows = [extra]
+        state.terminals = [{ id: extra.terminalId }]
+        if (withStartupRow) await issue(true)
+        result = { close: { handle, ptyKilled: fault !== 'no-exit' } }
+      }
+      return { ok: true, _meta: { runtimeId: fault === 'runtime' ? 'other' : 'runtime' }, result }
+    }
+    const target = { ...beta, terminalId: handle }
+    const started = beta.stateStartedAt - 5000
+    const startup = { ...target, sessionId: null, state: 'working' as const, stateStartedAt: started }
+    const fixture = await setup([withStartupRow ? startup : target, extra], runner)
+    const { worker, issue, state } = fixture
+    state.terminals = [{ id: handle }, { id: extra.terminalId }]
+    if (withStartupRow) {
+      const pane = { workspaceId: workspace, terminalId: handle, paneKey: a.paneKey }
+      await worker.emit('agent.status.changed', { ...pane, state: 'working', receivedAt: started })
+      await worker.emit('agent.status.changed', { ...pane, sessionId: target.sessionId!,
+        state: 'done', receivedAt: target.stateStartedAt })
+      state.rows = [target, extra]
+      await issue(true)
+    }
+    const initial = await issue()
+    const original = initial.agents.find(r => r.terminalId === handle)!
+    const req = request({ ...initial, agents: [original] }, 'close-idle')
+    const act = () => worker.request('issues.agentAction', req)
+    const inject = (problem: string) => {
+      fault = problem
+      probes = 0
+      state.rows = [target, extra]
+    }
+    return { ...fixture, act, inject, target, issued, initial, handle }
+  }
+
+  test('one click verifies the exact idle terminal, closes once and preserves the sibling and cache', async () => {
+    const { worker, issue, runtime, noDestructiveCalls, act, inject, target, issued, initial, handle } = await closeScenario()
+    try {
+      assert.equal(await worker.request('issues.agentAction', request(initial, 'close-idle')), 'changed')
+      for (const fault of ['runtime', 'remote', 'partial', 'shared', 'busy', 'waiting', 'many', 'reused', 'late',
+        'provider', 'invalid-scope']) {
+        inject(fault)
+        const result = await act()
+        assert.ok(result === 'changed' || result === 'incomplete' || result === 'unavailable')
+        assert.equal(issued.length, 0, fault)
+      }
+      inject('')
+      const results = await Promise.all([act(), act()])
+      assert.deepEqual(results.sort(), ['changed', 'closed'])
+      assert.deepEqual(issued, [['terminal', 'close', '--terminal', handle, '--environment', 'local', '--json']])
+      assert.deepEqual((await issue(true)).agents.map(x => x.sessionId), [extra.sessionId])
+      const cache = await runtime.storage.get('issueMonitor.agents.v1') as unknown as { agents: {sessionId: string}[] }
+      assert.equal(cache.agents.some(x => x.sessionId === target.sessionId), false)
+      assert.equal(await act(), 'changed')
+      assert.equal(issued.length, 1)
+      noDestructiveCalls()
+    } finally { await worker.deactivate() }
+  })
+
+  test('a refresh during close cannot resurrect a hidden expired startup row', async () => {
+    const { act, worker, runtime, initial, issue } = await closeScenario(true)
+    try {
+      const cache = await runtime.storage.get('issueMonitor.agents.v1') as unknown as {
+        agents: { workspaceId: string; sessionId: string | null }[] }
+      assert.ok(cache.agents.some(r => r.workspaceId === workspace && !r.sessionId))
+      assert.equal(initial.agents.length, 2)
+      assert.equal(await act(), 'closed')
+      assert.deepEqual((await issue(true)).agents.map(a => a.sessionId), [extra.sessionId])
+    } finally { await worker.deactivate() }
+  })
+
+  for (const fault of ['timeout', 'no-exit', 'still-live', 'invalid-places']) {
+    test('uncertain idle close retains the record and never reissues the write: ' + fault, async () => {
+      const { act, worker, issue, issued, inject, target } = await closeScenario()
+      try {
+        inject(fault)
+        assert.equal(await act(), 'closeUnknown')
+        assert.ok((await issue()).agents.some(a => a.sessionId === target.sessionId))
+        assert.equal(await act(), 'closeUnknown')
+        assert.equal(issued.length, 1)
+      } finally { await worker.deactivate() }
+    })
+  }
+
+  test('a cache failure after a verified close is reported without retry or undo', async () => {
+    const { act, worker, state, issued } = await closeScenario()
+    try {
+      state.rejectCache = true
+      assert.equal(await act(), 'closeUnsynced')
+      assert.equal(await act(), 'changed')
+      assert.equal(issued.length, 1)
+    } finally { await worker.deactivate() }
+  })
+
   test('blocks unverifiable targets and incomplete host evidence even when an old panel submits them', async () => {
     const { worker, runtime, host, noDestructiveCalls } = await setup()
     try {
@@ -280,7 +411,7 @@ test('rejects remote identities and mixed cleanup requests before any host or re
   let actions = 0
   const api = { host: { has: () => { actions++; return false } }, api: { minor: 10 } } as unknown as OrcaWorkerApi
   for (const [action, agents] of [
-    ['dismiss-stale', [remote]], ['locate-to-close', [remote]], ['dismiss-stale', old],
+    ['dismiss-stale', [remote]], ['locate-to-close', [remote]], ['close-idle', [remote]], ['dismiss-stale', old],
     ['dismiss-stale', [stale, ...old]], ['locate-to-close', [local]]
   ] as const) {
     const result = await runAgentAction(api, snap, {

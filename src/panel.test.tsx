@@ -198,7 +198,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       assert.ok(panel.find({ testId: 'detail:session:' + id }))
       const trash = panel.find({ testId: 'remove:session:' + id })
       assert.equal(trash?.props.icon, 'delete')
-      assert.equal(trash?.props.disabled, id.startsWith('sess-alpha'))
+      assert.equal(trash?.props.disabled, id !== 'gemini-1' && id !== 'old-1')
     }
     const dots = () => panel!.findAll({ type: 'Image' }).map(img => String(img.props.src))
       .filter(src => src.startsWith('assets/status-')).sort()
@@ -440,9 +440,9 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ type: 'Text', text: /Turn ended/ }))
     await panel.press({ testId: 'detail:' + key })
     assert.equal(panel.find({ text: /Original name/ }), null)
-    const remove = panel.find({ testId: 'remove:' + key, label: /Delete Agent session.*Gemini CLI/ })
+    const remove = panel.find({ testId: 'remove:' + key, label: /Close idle terminal.*Gemini CLI/ })
     assert.equal(remove?.props.variant, 'ghost')
-    assert.ok(remove?.props.tone !== 'danger')
+    assert.equal(remove?.props.tone, 'danger')
     assert.equal(remove?.props.icon, 'delete')
     assert.equal(calls.length, 0)
     await panel.press({ testId: key })
@@ -540,7 +540,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.deepEqual(panel.refusals, [])
   })
 
-  test('idle trash explains blocked close, expired records support undo across filters and retry', async () => {
+  test('one press closes an idle terminal without a prompt or undo, expired records still support undo', async () => {
     const snap = agentMenuSnapshot()
     const calls: AgentActionRequest[] = []
     const undo: string[] = []
@@ -552,6 +552,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
         'issues.navigate': () => { jumps++; throw new Error('Unexpected jump') },
         'issues.agentAction': (req: AgentActionRequest) => {
           calls.push(req)
+          if (req.action === 'close-idle') return 'closed'
           return { status: 'removed', undoId: 'idle' }
         },
         'issues.undoRemoval': ({ undoId }) => {
@@ -561,10 +562,10 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       } })
     })
     await panel.press({ testId: 'remove:session:gemini-1' })
-    assert.ok(panel.find({ text: /没有关闭权限/ }))
-    assert.equal(panel.find({ text: '关闭并移除' })?.props.disabled, true)
-    assert.equal(calls.length, 0)
-    await panel.press({ text: '取消' })
+    assert.deepEqual(calls.map(r => [r.action, r.confirmed, r.targets.map(t => t.sessionKey)]),
+      [['close-idle', false, ['session:gemini-1']]])
+    assert.equal(panel.find({ text: /关闭并移除|确认关闭|没有关闭权限|撤销/ }), null)
+    assert.ok(panel.find({ text: /终端已关闭/ }))
     await panel.press({ testId: 'remove:session:old-0' })
     await panel.press({ testId: 'filter:merge' })
     await panel.press({ text: '撤销' })
@@ -573,12 +574,12 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(panel.find({ text: '撤销' }), null)
     assert.deepEqual(undo, ['idle', 'idle'])
     assert.equal(jumps, 0)
-    assert.equal(calls.length, 1)
+    assert.deepEqual(calls.map(r => r.action), ['close-idle', 'dismiss-stale'])
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.refusals, [])
   })
 
-  test('cancels old confirmations on partial snapshots and gives a safe alternative for missing identity', async () => {
+  test('blocks close on partial snapshots and gives a safe alternative for missing identity', async () => {
     const snap = agentMenuSnapshot()
     const calls: AgentActionRequest[] = []
     panel = await mount(panelModule, {
@@ -596,11 +597,17 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(panel.find({ testId: 'locate:session:gemini-1' })?.props.disabled, true)
     assert.equal(panel.find(remove)?.props.disabled, true)
     assert.ok(panel.find({ testId: 'recheck:session:gemini-1' }))
+    await panel.post('issues.updated', { ...snap, settings: { ...snap.settings, enableCliDiscovery: false } })
+    assert.equal(panel.find(remove)?.props.disabled, true)
+    await panel.post('issues.updated', { ...snap, issues: snap.issues.map(i =>
+      ({ ...i, worktrees: i.worktrees.map(t => ({ ...t, kind: 'folder' as const })) })) })
+    assert.equal(panel.find(remove)?.props.disabled, true)
     await panel.post('issues.updated', snap)
     assert.equal(panel.find({ text: 'Remove locally' }), null)
     assert.ok(panel.find(remove))
     await panel.press(remove)
-    assert.equal(panel.find({ text: 'Close and remove' })?.props.disabled, true)
+    assert.deepEqual(calls.map(c => c.action), ['close-idle'])
+    assert.equal(panel.find({ text: 'Close and remove' }), null)
     await panel.post('issues.updated', partial)
     await panel.post('issues.updated', snap)
     assert.equal(panel.find({ text: 'Close and remove' }), null)
@@ -614,7 +621,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ testId: 'recheck:session:gemini-1' }))
     assert.equal(panel.find({ testId: 'locate:session:gemini-1' })?.props.disabled, true)
     assert.equal(panel.find(remove)?.props.disabled, true)
-    assert.deepEqual(calls, [])
+    assert.equal(calls.length, 1)
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.refusals, [])
   })
@@ -2036,8 +2043,8 @@ test('unlinked worktrees keep right-side actions for long names and protect acti
   assert.deepEqual(jumps, [{ workspaceId: tree.workspaceId, terminalId: 'term-0', sessionId: 'tree-0' }])
   await panel.press({ testId: 'locate:session:tree-1' })
   await panel.press({ testId: 'remove:session:tree-1' })
-  assert.deepEqual(actions.map(r => r.action), ['locate-to-close'])
-  assert.equal(panel.find({ text: 'Close and remove' })?.props.disabled, true)
+  assert.deepEqual(actions.map(r => r.action), ['locate-to-close', 'close-idle'])
+  assert.equal(panel.find({ text: 'Close and remove' }), null)
   assert.ok(actions.every(r => r.issueKey === 'workspace:' + JSON.stringify(['local', tree.workspaceId])))
   assert.equal(panel.find({ testId: 'undo-removal' }), null)
   tree.agents[0] = { ...tree.agents[0], terminalId: null }

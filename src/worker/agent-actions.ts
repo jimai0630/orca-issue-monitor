@@ -4,27 +4,29 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { uniqueLiveSession } from '../domain/navigation'
 import type { HostAgentListItem } from '../domain/activity'
 import {
-  agentTarget, canDismissRecord, hasCompleteHost, hasLiveIdentity, isEndedTurn
+  agentTarget, canCloseIdle, canDismissRecord, hasCompleteHost, hasLiveIdentity, isEndedTurn
 } from '../domain/agent-display'
 import type { AgentActionRequest, AgentActionResult, AgentRecord, MonitorSnapshot } from '../protocol'
 
-function matchesEndedTurn(agent: AgentRecord, rows: readonly HostAgentListItem[]) {
+function matchesEndedTurn(agent: AgentRecord, rows: readonly HostAgentListItem[], closing: boolean) {
   const match = agent.sessionId && uniqueLiveSession(rows, agent.sessionId)
   return !!match && match.terminalId === agent.terminalId && match.state === 'done' &&
-    match.stateStartedAt === agent.stateStartedAt
+    match.stateStartedAt === agent.stateStartedAt && (!closing || match.agent === agent.agentKind)
 }
 
 // The panel proposes identities, never a list of terminal handles to act on.
-// Dismissal targets monitor state only. Only a focus request needs live host evidence.
+// Dismissal targets monitor state only. Focus and close both require fresh host evidence.
 export async function runAgentAction(
   orca: Pick<OrcaWorkerApi, 'host' | 'api'>,
   snapshot: MonitorSnapshot,
   request: AgentActionRequest,
   stillCurrent: () => boolean,
-  forget: (records: AgentRecord[]) => Promise<void>
+  forget: (records: AgentRecord[]) => Promise<void>,
+  close?: (scope: AgentScope, agent: AgentRecord) => Promise<AgentActionResult>
 ): Promise<AgentActionResult> {
   const locate = request?.action === 'locate-to-close'
-  if ((!locate && request?.action !== 'dismiss-stale') || request.confirmed !== locate ||
+  const closing = request?.action === 'close-idle'
+  if ((!locate && !closing && request?.action !== 'dismiss-stale') || request.confirmed !== locate ||
       !Array.isArray(request.targets) || request.targets.length !== 1) return 'changed'
   const issue = findAgentScope(snapshot, request.issueKey)
   if (!issue || !stillCurrent()) return 'changed'
@@ -33,17 +35,19 @@ export async function runAgentAction(
   const agent = agents[0]
   if (agents.length !== 1 || !agent.workspaceId || agent.detached || agent.workspaceId.startsWith('paired:') ||
       agentTarget(agent).revision !== ref.revision || agent.sessionKey.startsWith('ws-status:')) return 'changed'
-  if (!locate) {
+  if (request.action === 'dismiss-stale') {
     if (!canDismissRecord(issue, agent) || !stillCurrent()) return 'changed'
     await forget(agents)
     return 'removed'
   }
   if (!hasCompleteHost(snapshot)) return 'incomplete'
   if (!isEndedTurn(agent) || !hasLiveIdentity(agent)) return 'changed'
-  const failure = await verifyIdleTarget(orca, snapshot, issue, agent)
+  if (closing && (!canCloseIdle(agent, snapshot) || issue.stale)) return 'incomplete'
+  const failure = await verifyIdleTarget(orca, snapshot, issue, agent, closing)
   if (failure) return failure
   try {
     if (!stillCurrent()) return 'changed'
+    if (closing) return close ? close(issue, agent) : 'incomplete'
     const result = await orca.host.call('terminal.focus', { terminalId: agent.terminalId! })
     return result.focused ? 'located' : 'unavailable'
   } catch {
@@ -53,7 +57,7 @@ export async function runAgentAction(
 
 export async function verifyIdleTarget(
   orca: Pick<OrcaWorkerApi, 'host' | 'api'>, snapshot: MonitorSnapshot, issue: AgentScope,
-  agent: AgentRecord
+  agent: AgentRecord, closing = false
 ): Promise<'incomplete' | 'changed' | 'unavailable' | null> {
   const { host, api } = orca
   if (!localTarget(issue, agent) || sharedTerminal(snapshot, agent.terminalId)) return 'incomplete'
@@ -70,7 +74,7 @@ export async function verifyIdleTarget(
     if (result.truncated !== false) return 'incomplete'
     if (result.terminals.filter(t => t.id === agent.terminalId).length !== 1) return 'changed'
     const { agents: rows } = await host.call('agents.list', { workspaceId })
-    return matchesEndedTurn(agent, rows) ? null : 'changed'
+    return matchesEndedTurn(agent, rows, closing) ? null : 'changed'
   } catch {
     return 'unavailable'
   }

@@ -6,13 +6,14 @@
 
 ## 1. Worker Trust Model (`execution: "trusted-worker"`)
 
-Orca runs `src/worker.ts` in an out-of-process Node.js worker under the user's local OS account. This execution tier is required for three strictly read-only local integrations:
+Orca runs `src/worker.ts` in an out-of-process Node.js worker under the user's local OS account. Refreshes use read-only integrations. Clicking the trash icon on a verified local idle agent can stop its terminal process.
 
 1. Reading linked GitHub issues from the local Orca CLI (`orca worktree list --limit 200 --json`) via `child_process.execFile` (no shell interpolation, `windowsHide: true`, 6s timeout, 4 MiB buffer cap). Can be disabled via `enableCliDiscovery: false`.
 2. **Opt-in only** (`enableWorkflowFeed: false` by default): reading a user-selected bounded local workflow progress feed (`.json`, `.jsonl`, `.ndjson` file or single flat directory) with path traversal rejection, symlink rejection, 2 MiB size cap, and secret/ANSI redaction.
 3. **Opt-in only** (`enableGitHubSync: false` by default): running batched read-only `gh api graphql` queries with each execution host’s own existing `gh` login. Never writes to GitHub, never stores tokens, and never requests `secrets:own`.
+4. **One-click terminal close** requires `enableCliDiscovery` (enabled by default). The worker runs the configured local Orca CLI without a shell. It filters worktree, agent and terminal reads through fixed `/usr/bin/jq` projections to exclude terminal previews and previous replies. After [live checks](agent-controls.md), it runs `orca terminal close --terminal <handle> --environment local --json` once. The handle comes from verified worker state. There is no confirmation or undo. The close preserves conversation history, repositories and other sessions. The CLI cannot atomically check that the turn is still idle when closing.
 
-For a local development reload after isolated testing, an empty ignored file at `.orca/offline-preview` skips the paired reader, GitHub sync and the refresh cache write. Removing it restores normal behavior on the next refresh. It cannot enable a permission or a destructive action.
+For a local development reload after isolated testing, an empty ignored file at `.orca/offline-preview` disables idle terminal closing and skips the paired reader, GitHub sync and the refresh cache write. Removing it restores normal behavior on the next refresh.
 
 The host filter defaults to local Orca data. In this development workspace, an ignored owner-only file `.orca/paired-issue-host` can pin one existing environment ID. The file contains no pairing code or credentials. Removing this local pin and reloading disables the extra read. The monitor only routes to the pinned UUID if the local scope uniquely identifies that environment by ID and its name is unambiguous. It never follows a selector string, changes pairings, fans out to other targets, or starts a service.
 
@@ -46,7 +47,7 @@ At startup the worker checks file metadata for the bundled [agent icons](../asse
 | `agent:read` | **Yes** | `agents.list`, `agent.status.changed` | Read-only live agent status (`working`, `blocked`, `waiting`, `done`) and session identity. |
 | `storage:own` | **Yes** | Persist sanitized snapshot metadata (`issueMonitor.snapshot.v1`, `issueMonitor.agents.v1`, `issueMonitor.workflow.v1`) | Enables stale recovery across worker restarts. Never stores transcripts, terminal scrollback, or credentials. |
 | `settings:own` | **Yes** | Read settings and save the explicit GitHub sync choice | Controls language, CLI discovery, optional workflow feed, and optional GitHub sync. |
-| `terminal:send` | **No** | — | Never sends input, commands, or approvals to any terminal. Orca also requires this capability for `terminal.close`. The manual close flow only verifies and focuses the original terminal. |
+| `terminal:send` | **No** | — | Never sends terminal input or approvals. Closing an idle terminal uses the local CLI under the user's OS account. The worker does not call the Host API's `terminal.close`. |
 | `terminal:read` | **No** | — | Never scrapes terminal scrollback or stdout. |
 | `agent:launch` | **No** | — | Never starts, resumes, or dispatches agents. |
 | `secrets:own` | **No** | — | Never stores API keys or GitHub tokens. |
