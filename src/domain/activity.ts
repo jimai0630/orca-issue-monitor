@@ -115,13 +115,24 @@ function supersededBy(current: AgentRecord, state: HostAgentListItem['state'], s
 export class ActivityTracker {
   private readonly sessions = new Map<string, AgentRecord>()
   // Retain the most recent dismissed turn marker, including stale sessions.
-  // Anonymous terminal handles may be reused, so never suppress them by handle.
+  // Anonymous rows match only the same timestamp and state, never a handle alone.
   private readonly dismissed = new Map<string, string>()
   private readonly paneOccupants = new Map<string, string>()
   private readonly terminalOccupants = new Map<string, string>()
 
   getDismissed(): [string, string][] {
     return [...this.dismissed]
+  }
+
+  private dismissal(record: AgentRecord): string | undefined {
+    if (!(record.stateStartedAt && record.stateStartedAt > 0)) return
+    if (!record.live) {
+      // A reused handle alone never identifies the dismissed activity.
+      return JSON.stringify([record.workspaceId, null, record.stateStartedAt, record.rawState])
+    }
+    if (record.sessionId && record.turnEnded && record.rawState === 'done') {
+      return JSON.stringify([record.workspaceId, record.terminalId, record.stateStartedAt])
+    }
   }
 
   forgetRecords(records: readonly AgentRecord[]): void {
@@ -135,24 +146,32 @@ export class ActivityTracker {
     }
     for (const record of records) {
       const key = record.sessionKey
-      if (record.sessionId && (record.stateStartedAt ?? 0) > 0 &&
-          (!record.live || (record.turnEnded && record.rawState === 'done'))) {
-        this.dismissed.set(key, JSON.stringify([
-          record.workspaceId, record.terminalId, record.stateStartedAt
-        ]))
+      const marker = this.dismissal(record)
+      if (marker) {
+        this.dismissed.set(key, marker)
         if (this.dismissed.size > 200) this.dismissed.delete(this.dismissed.keys().next().value!)
       }
       this.sessions.delete(key)
     }
   }
 
+  // A verified removal retires only the exact closed-turn markers of this
+  // isolated instance. Never remove a newer turn or a same-path replacement.
+  releaseClosedTurns(workspaceId: string, turns: readonly {
+    sessionId: string; terminalId: string; stateStartedAt: number
+  }[]) {
+    for (const turn of turns) {
+      const key = buildSessionKey({ sessionId: turn.sessionId, workspaceId })
+      const expected = JSON.stringify([workspaceId, turn.terminalId, turn.stateStartedAt])
+      if (this.dismissed.get(key) === expected) this.dismissed.delete(key)
+    }
+  }
+
   restoreRemovedRecord(record: AgentRecord): boolean {
     const { sessionKey: key, paneKey, terminalId } = record
     if (this.sessions.has(key)) return false
-    if (record.sessionId && (record.stateStartedAt ?? 0) > 0 &&
-        this.dismissed.get(key) !== JSON.stringify([record.workspaceId, terminalId, record.stateStartedAt])) {
-      return false
-    }
+    const marker = this.dismissal(record)
+    if (marker && this.dismissed.get(key) !== marker) return false
     // Historical rows never reclaim a pane or terminal from a newer session.
     if (record.live && !record.stale && !record.paneReused) {
       if ((terminalId && this.terminalOccupants.has(terminalId)) ||
@@ -165,12 +184,13 @@ export class ActivityTracker {
     return true
   }
 
-  private dismissedTurn(key: string, workspaceId: string | null, startedAt: number): boolean {
+  private dismissedTurn(key: string, workspaceId: string | null, startedAt: number, state: string): boolean {
     const value = this.dismissed.get(key)
     if (!value) return false
     try {
-      const [workspace, , endedAt] = JSON.parse(value)
-      if (workspace === workspaceId && typeof endedAt === 'number' && startedAt <= endedAt) return true
+      const [workspace, , endedAt, dismissedState] = JSON.parse(value)
+      if (workspace === workspaceId && typeof endedAt === 'number' &&
+          (startedAt < endedAt || (startedAt === endedAt && (dismissedState === undefined || state === dismissedState)))) return true
     } catch { /* Ignore malformed cache entries. */ }
     this.dismissed.delete(key)
     return false
@@ -252,7 +272,7 @@ export class ActivityTracker {
       Number.isFinite(event.mainAgent?.stateStartedAt) && stateStartedAt > 0
       ? stateStartedAt : null
     const { activityState, turnEnded } = mapRawAgentState(effectiveState, outcome)
-    if (this.dismissedTurn(sessionKey, workspaceId, stateStartedAt)) {
+    if (this.dismissedTurn(sessionKey, workspaceId, stateStartedAt, effectiveState)) {
       return { applied: false, reason: 'duplicate', sessionKey, paneReusedSessionKey: null }
     }
 
@@ -379,7 +399,7 @@ export class ActivityTracker {
       const terminalId = item.terminalId?.trim() || null
       const sessionKey = buildSessionKey({ sessionId, workspaceId, terminalId })
       seenKeys.add(sessionKey)
-      if (this.dismissedTurn(sessionKey, workspaceId, item.stateStartedAt)) continue
+      if (this.dismissedTurn(sessionKey, workspaceId, item.stateStartedAt, item.state)) continue
       this.adoptAnonymousTurn(sessionKey, workspaceId, terminalId, item.state, item.stateStartedAt, item.agent)
       const existing = this.sessions.get(sessionKey)
       if (existing?.live && (existing.lastObservedAt > observedAt ||

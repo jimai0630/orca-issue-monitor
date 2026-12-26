@@ -17,12 +17,14 @@ import { classifyIssue, selectGitHubEvidence } from './issue-status'
 import { agentMatchesSearch, isStale } from './agent-display'
 import { activityPriority, sortAgents, summarizeIssueActivity, type HostWorkspaceStatus } from './activity'
 import { reconcileGitHubIssueStatus, type RawGitHubRepoSnapshot } from './github-reconcile'
+import { hiddenFolder, isBotHome } from './bot-homes'
 import { extractWorktreeIssueLinks, type CliWorktreeRecord } from './identity'
 import type { WorkflowEventV1 } from './workflow-events'
 import { deriveLocalPrReadiness } from './pr-readiness'
 import { deriveIssueWorkflowProgress } from './workflow-state'
 
 export interface HostWorkspaceRecord {
+  folderVerified?: true
   id: string
   kind: 'worktree' | 'folder'
   name: string
@@ -45,6 +47,7 @@ export interface HostProjectRecord {
 
 export interface ReconcileInput {
   paired?: HostObservation
+  excludedFolderKeys?: ReadonlySet<string>
   now: number
   hostWorkspaces: readonly HostWorkspaceRecord[]
   hostProjects: readonly HostProjectRecord[]
@@ -79,6 +82,7 @@ export interface ReconcileInput {
   agentsByWorkspace: ReadonlyMap<string, readonly AgentRecord[]>
   detachedAgents: readonly AgentRecord[]
   previousSnapshot: MonitorSnapshot | null
+  localHistoryChange?: { record: AgentRecord; restore: boolean }
   settings: MonitorSettingsSnapshot
 }
 
@@ -135,6 +139,18 @@ function sortWorktreesAttentionFirst(worktrees: readonly WorktreeSummary[]): Wor
  * - Truncated or degraded refreshes NEVER remove previously known issues or mark them complete.
  */
 export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
+  // During incomplete discovery the prior tree, rather than the tracker,
+  // supplies the rows. Apply the same one-record edit to that fallback.
+  function historicalRows(tree: WorktreeSummary | UnassignedWorkspace) {
+    const change = input.localHistoryChange
+    let rows = tree.agents
+    if (change && tree.hostId === 'local' && tree.workspaceId === change.record.workspaceId) {
+      rows = rows.filter(a => a.sessionKey !== change.record.sessionKey)
+      if (change.restore) rows = sortAgents([...rows, change.record])
+    }
+    return rows.map(a => ({ ...a, stale: true, live: false }))
+  }
+
   const projectNameById = new Map<string, string>()
   for (const project of input.hostProjects) {
     projectNameById.set(hostKey(project.hostId, project.id), project.name)
@@ -245,6 +261,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     const key = hostKey(ws.hostId, ws.id)
     const pathKey = hostKey(ws.hostId, ws.path)
     seenWorkspaceIds.add(key)
+    if (isBotHome(ws)) continue
     const byId = cliById.get(key)
     const byPath = cliByHostPath.get(pathKey)
     const ambiguous = ambiguousIds.has(key) || (!byId && ambiguousPaths.has(pathKey)) ||
@@ -320,6 +337,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
       } else {
         unassignedMap.set(key, {
           workspaceId: ws.id,
+          ...(ws.folderVerified ? { folderVerified: true } : {}),
           kind: ws.kind,
           name: ws.name || cliMatch.displayName || ws.path,
           branch: cleanBranchName(ws.branch ?? cliMatch.branch),
@@ -327,6 +345,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
           hostId: ws.hostId ?? cliMatch.hostId ?? null,
           projectId,
           projectName,
+          pullRequestNumbers: extracted.pullRequests.map(pr => pr.number),
           reason: extracted.ambiguousReason ? 'ambiguous' : 'unlinked',
           detail: extracted.ambiguousReason,
           agents,
@@ -351,7 +370,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
         hostId: ws.hostId,
         projectId,
         projectName,
-        agents: priorTree.agents.map(a => ({ ...a, stale: true, live: false })),
+        agents: historicalRows(priorTree),
         stale: true,
         lastObservedAt: priorTree.lastObservedAt
       }
@@ -373,6 +392,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
     } else {
       unassignedMap.set(key, {
         workspaceId: ws.id,
+        ...(ws.folderVerified ? { folderVerified: true } : {}),
         kind: ws.kind,
         name: ws.name,
         branch: cleanBranchName(ws.branch),
@@ -416,7 +436,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
         bucket.stale = true
         bucket.worktrees.set(key, {
           ...prevWt,
-          agents: prevWt.agents.map(a => ({ ...a, stale: true, live: false })),
+          agents: historicalRows(prevWt),
           stale: true
         })
       }
@@ -424,10 +444,11 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
 
     for (const prevUnassigned of input.previousSnapshot.unassignedWorkspaces) {
       const key = hostKey(prevUnassigned.hostId, prevUnassigned.workspaceId)
-      if (seenWorkspaceIds.has(key) || !preserve(prevUnassigned.hostId)) continue
+      if (seenWorkspaceIds.has(key) || !preserve(prevUnassigned.hostId) ||
+          hiddenFolder(prevUnassigned) || input.excludedFolderKeys?.has(key)) continue
       unassignedMap.set(key, {
         ...prevUnassigned,
-        agents: prevUnassigned.agents.map(a => ({ ...a, stale: true, live: false })),
+        agents: historicalRows(prevUnassigned),
         stale: true
       })
     }

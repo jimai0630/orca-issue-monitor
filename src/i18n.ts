@@ -63,20 +63,34 @@ const agentEnglish = {
   previous: 'Previous', next: 'Next',
   onlyMatches: 'Matching sessions only',
   actions: 'Session actions', detail: 'Details', hideDetail: 'Hide details', verify: 'Recheck',
-  locate: 'Focus original session', remove: 'Remove only the monitor record', removeOld: 'Remove only the old monitor record',
-  undo: 'Undo', hideUndo: 'Dismiss removal notice', removedOne: 'Removed from monitor',
+  locate: 'Focus original session',
+  undo: 'Undo', hideUndo: 'Dismiss removal notice', removedOne: 'Record cleared · History kept',
+  cacheWarning: 'List updated. Cache write failed. This record may return after restart.',
+  restoredUncached: 'Restored in this list. Cache write failed.',
   expired: 'Undo is no longer available.',
-  clear: 'Clear stale records', stale: 'Stale', conversation: 'Open conversation',
-  finished: 'Ended', confirmRemove: 'Remove locally',
-  localOnly: 'Only the local list changes. Terminals and Orca history stay intact.',
+  conversation: 'Open conversation',
+  finished: 'Ended',
   matches: (n: number) => n === 1 ? '1 matching session' : `${n} matching sessions`,
   omitted: (n: number) => n === 1 ? '1 host did not respond.' : `${n} hosts did not respond.`,
   truncated: 'The source list was truncated.',
+  deleteAgent: 'Delete Agent session', clearRecord: 'Clear only this monitor record · Keep conversation history · Undo available',
+  trial: {
+    title: 'Local isolation test', dirty: 'Files have changed. Removal blocked.', blocked: 'Target or state changed, or confirmation expired. Action blocked.',
+    unknown: 'Result unknown. Check independently before retrying.', unsynced: 'Operation verified, but the monitor cache could not be verified.',
+    closed: 'Terminal closed. Monitor cache verified. No undo.', deleted: 'Worktree removed. Monitor cache verified. Branch retained.',
+    warning: 'Only the test target below. Cannot be undone. Confirm within 30 seconds.',
+    sessions: 'Close each test session separately first.', tree: 'Confirm removal', agent: 'Confirm close'
+  },
+  blockedClose: 'Orca cannot close this terminal while verifying the original session and turn. This plugin has no terminal close permission. No session or record was removed.',
+  closeImpact: 'Closing would stop only this Agent in its dedicated terminal. Keep history, worktree and other sessions.',
+  closeAction: 'Close and remove',
+  deleteTree: 'Delete worktree', treeImpact: 'Removing the directory and its files would stop sessions in it. History, branches and the Issue must be kept. This cannot be undone here.',
+  treeBusy: 'There are running sessions or requests awaiting input. Removal is blocked.',
+  treeBlocked: 'Orca does not expose safe worktree removal or verify the main checkout and unsaved work. Nothing was deleted.',
+  noSessions: 'No sessions',
+  protectedTurn: 'Active sessions and sessions awaiting input cannot be removed.',
   cleanupPaused: 'Removal paused. Check the source status above and refresh.',
-  refreshFromTop: 'Incomplete data. Use Refresh at the top to check again.',
   ended: 'Turn ended. The terminal may still be open.',
-  counts: (trees: number, live: number, stale: number) =>
-    `${trees} ${trees === 1 ? 'worktree' : 'worktrees'} · ${live} live · ${stale} stale`,
   findRemote: 'Find read-only session',
   remoteGuide: 'This snapshot cannot open a session here. In Orca, select the host, project and worktree below. Names alone cannot identify the session.',
   compareHint: 'Use Copy Orca Session ID on a candidate. Paste here and press Enter to compare locally.',
@@ -85,10 +99,11 @@ const agentEnglish = {
   mismatch: 'Different session ID.',
   unverified: 'Cannot verify. Check the full ID and snapshot age.',
   remoteExpired: 'Session identity is missing or out of date. Refresh the snapshot before checking.',
+  noTerminal: 'Cannot verify this session without a terminal ID. Recheck or open the workspace.',
   noIdentity: 'Cannot verify this session. Refresh or check the worktree.',
-  reused: 'This pane now belongs to another session. Only the old record can be removed.',
+  reused: 'This pane now belongs to another session. The new session is unaffected.',
   missing: 'The session was not found in the latest agent list.',
-  pending: 'Session status has not been verified. Recheck before removing records.',
+  pending: 'The current terminal status is unknown.',
   terminal: 'Terminal', unknown: 'Unknown agent', workspace: 'Workspace status',
   located: 'Original session focused.',
   removed: 'Record removed from the monitor. No terminal was closed.',
@@ -96,7 +111,6 @@ const agentEnglish = {
   incomplete: 'Incomplete data. Refresh and try again.',
   unavailable: 'Orca could not verify the target or perform the action. Try refreshing.',
   fullTitle: 'Original name', branch: 'Branch', type: 'Type', observed: 'Last seen',
-  confirmCount: (n: number) => `Remove ${n} ${n === 1 ? 'record' : 'records'}?`
 }
 
 const agentChinese: typeof agentEnglish = {
@@ -104,19 +118,34 @@ const agentChinese: typeof agentEnglish = {
   previous: '上一页', next: '下一页',
   onlyMatches: '仅看匹配会话',
   actions: '会话操作', detail: '详情', hideDetail: '收起详情', verify: '重新检测',
-  locate: '定位原会话', remove: '仅移除监控记录', removeOld: '仅移除旧监控记录',
-  undo: '撤销', hideUndo: '收起移除提示', removedOne: '已移除监控记录',
+  locate: '定位原会话',
+  undo: '撤销', hideUndo: '收起移除提示', removedOne: '仅清除监控记录，已保留历史对话',
+  cacheWarning: '列表已更新，缓存写入失败，重启后记录可能再次出现。',
+  restoredUncached: '列表已恢复，缓存写入失败。',
   expired: '这次移除已无法撤销。',
-  clear: '清理过期记录', stale: '过期', conversation: '去原对话',
-  finished: '已结束', confirmRemove: '仅移除记录',
-  localOnly: '只移除面板记录，终端和 Orca 会话历史保持不变。',
+  conversation: '去原对话',
+  finished: '已结束',
   matches: (n) => `匹配 ${n} 个会话`,
   omitted: (n) => `${n} 个主机未返回数据。`,
   truncated: '返回的列表已截断。',
+  deleteAgent: '删除 Agent 会话', clearRecord: '仅清除这条监控记录，保留历史对话，可撤销',
+  trial: {
+    title: '本机隔离验证', dirty: '目录有改动或新增文件，已阻止移除。', blocked: '目标、状态已变化或确认失效，已阻止操作。',
+    unknown: '结果未知，请先独立核实，勿重复执行。', unsynced: '实际操作已核实，监控缓存尚未核实。',
+    closed: '终端已关闭，已核实监控缓存。不可撤销。', deleted: '工作树已移除，已核实监控缓存。分支保留。',
+    warning: '仅限本次测试对象。不可撤销，请在 30 秒内确认。',
+    sessions: '请先逐一关闭测试会话。', tree: '确认移除工作树', agent: '确认关闭终端'
+  },
+  blockedClose: '当前插件没有关闭权限，Orca 也无法在关闭时核对原会话和回合。未关闭终端或清理记录。',
+  closeImpact: '仅可关闭该 Agent 的独立终端，保留历史对话、工作树和其他会话。',
+  closeAction: '关闭并移除',
+  deleteTree: '删除工作树', treeImpact: '删除目录及其文件会停止其中的会话。需保留历史、分支和 Issue。面板无法撤销此操作。',
+  treeBusy: '仍有运行中或待确认的任务，禁止删除。',
+  treeBlocked: 'Orca 插件接口无法核实主工作区和未保存改动，也不支持安全移除工作树。未执行删除。',
+  noSessions: '暂无会话',
+  protectedTurn: '运行中或待确认的会话不能删除。',
   cleanupPaused: '数据不全，暂停移除。请查看顶部状态并刷新。',
-  refreshFromTop: '数据不全，请先点顶部刷新，再移除旧记录。',
   ended: '回合已结束，终端可能仍处于打开状态。',
-  counts: (trees, live, stale) => `${trees} 工作树 · 有效 ${live} · 过期 ${stale}`,
   findRemote: '查找只读会话',
   remoteGuide: '只读快照无法直接跳转。请在 Orca 中依次找主机、项目和工作树，不能只按名称认定会话。',
   compareHint: '在候选会话上复制 Orca 会话 ID，粘贴后回车，仅在本机核对。',
@@ -125,10 +154,11 @@ const agentChinese: typeof agentEnglish = {
   mismatch: '会话 ID 不匹配。',
   unverified: '无法核实，请检查完整 ID 和快照时效。',
   remoteExpired: '会话身份缺失或快照已过期，请刷新快照后再核对。',
+  noTerminal: '缺少终端标识，无法定位。请重新检测或打开工作树。',
   noIdentity: '无法核实会话身份，请刷新或前往工作树核对。',
-  reused: '窗格已复用，仅可移除旧记录。',
+  reused: '窗格已复用。清除旧记录不会影响新会话。',
   missing: '最近一次 Agent 列表中没有找到原会话。',
-  pending: '尚未核实会话状态，请重新检测后再移除记录。',
+  pending: '当前终端状态未知。',
   terminal: '普通终端', unknown: '未知 Agent', workspace: '工作树状态',
   located: '已定位原会话。',
   removed: '已从面板移除记录，未关闭终端。',
@@ -136,7 +166,6 @@ const agentChinese: typeof agentEnglish = {
   incomplete: '数据不完整，请刷新后重试。',
   unavailable: 'Orca 无法核实目标或执行操作，请刷新后重试。',
   fullTitle: '原名称', branch: '分支', type: '类型', observed: '最近观测',
-  confirmCount: (n) => `移除 ${n} 条记录？`
 }
 
 export interface Messages {
@@ -204,7 +233,6 @@ export interface Messages {
   existingPrDistinctNote: (prNumbers: readonly number[]) => string
   activityNames: Record<ActivityState, string>
   nextActions: Record<NextActionKind, string>
-  concurrentWorkHint: (workingCount: number) => string
   staleBadge: string
   paneReusedBadge: string
   degradedCliTitle: string
@@ -219,7 +247,6 @@ export interface Messages {
   degradedWorkflowBody: (reason: string | null, unsupportedVersions: readonly (string | number)[]) => string
   degradedGitHubTitle: string
   degradedGitHubBody: (errorKind: GitHubErrorKind | null) => string
-  deliveryLabel: string
   deliveryPhases: Record<GitHubDeliveryPhase, string>
   prStateNames: Record<GitHubPrState, string>
   ciStateNames: Record<GitHubCiState, string>
@@ -251,8 +278,10 @@ export interface Messages {
   completedEmpty: string
   completedSyncOff: string
   completedNoMatches: string
-  unassignedSectionTitle: (count: number) => string
-  unassignedSectionDesc: string
+  showTrees: string
+  hideTrees: string
+  extraTrees: (count: number) => string
+  otherProjects: string
   unassignedReasonUnlinked: string
   unassignedReasonAmbiguous: string
   detachedSectionTitle: (count: number) => string
@@ -269,7 +298,7 @@ const EN: Messages = {
   refresh: 'Refresh',
   refreshing: 'Refreshing…',
   searchLabel: 'Search issues',
-  searchPlaceholder: 'Issue, session, PR',
+  searchPlaceholder: 'Issue, worktree, agent, PR',
   queryFilters: 'Filter',
   resetScope: 'Reset',
   collapseFilters: 'Done',
@@ -401,7 +430,6 @@ const EN: Messages = {
     'review-idle': 'Inspect idle worktree (turn ended — not complete)',
     'inspect-empty': 'Open worktree to inspect progress'
   },
-  concurrentWorkHint: (n) => `${n} other ${n === 1 ? 'agent' : 'agents'} still working`,
   staleBadge: 'Stale',
   paneReusedBadge: 'Pane reused',
   degradedCliTitle: 'Local Orca CLI unavailable (fallback mode)',
@@ -446,7 +474,6 @@ const EN: Messages = {
         return 'Check this host’s connection and gh login.'
     }
   },
-  deliveryLabel: 'Delivery',
   deliveryPhases: {
     'preparing-pr': 'No confirmed PR',
     'draft-pr': 'Draft PR',
@@ -483,9 +510,9 @@ const EN: Messages = {
   loadingBody: 'Reading Orca workspaces, linked issues, and live agent sessions.',
   emptyTitle: 'No linked GitHub issues yet',
   emptyBody:
-    'Link a GitHub issue to an Orca worktree (or expand Unassigned Workspaces below) to track live agent activity here.',
-  noMatchesTitle: 'No matching issues',
-  noMatchesBody: 'Adjust the project filter or search query to see other tracked issues.',
+    'Link a GitHub issue to an Orca worktree to track live agent activity here.',
+  noMatchesTitle: 'No matching results',
+  noMatchesBody: 'Try a different project, host or search term.',
   clearFilters: 'Clear filters',
   jumpAction: 'Jump',
   openWorkspaceAction: 'Open workspace',
@@ -511,8 +538,10 @@ const EN: Messages = {
   completedEmpty: 'No completed issues yet. GitHub must confirm closure. Agent activity is tracked separately.',
   completedSyncOff: 'No completed issues yet. GitHub sync is off. Neither idle nor completed agent turns mark an issue complete.',
   completedNoMatches: 'No completed issues match this project and search.',
-  unassignedSectionTitle: (n) => `Unassigned workspaces (${n})`,
-  unassignedSectionDesc: 'Workspaces without a verified GitHub issue link stay inspectable here.',
+  showTrees: 'Show remaining worktrees',
+  hideTrees: 'Hide remaining worktrees',
+  extraTrees: n => `${n} running worktree${n === 1 ? '' : 's'} · excluded from issue counts`,
+  otherProjects: 'Other projects',
   unassignedReasonUnlinked: 'Unlinked',
   unassignedReasonAmbiguous: 'Ambiguous link',
   detachedSectionTitle: (n) => `Detached agents (${n})`,
@@ -535,7 +564,7 @@ const ZH_CN: Messages = {
   refresh: '刷新',
   refreshing: '刷新中…',
   searchLabel: '搜索 Issue',
-  searchPlaceholder: 'Issue、会话、PR',
+  searchPlaceholder: 'Issue、工作树、Agent、PR',
   queryFilters: '筛选',
   resetScope: '重置',
   collapseFilters: '收起',
@@ -665,7 +694,6 @@ const ZH_CN: Messages = {
     'review-idle': '复核空闲工作树（回合已结束，未标记完成）',
     'inspect-empty': '打开工作树查看进度'
   },
-  concurrentWorkHint: (n) => `另有 ${n} 个 Agent 仍在运行`,
   staleBadge: '已过期',
   paneReusedBadge: '窗格已复用',
   degradedCliTitle: '本地 Orca CLI 不可用（已降级）',
@@ -709,7 +737,6 @@ const ZH_CN: Messages = {
         return '未能刷新 GitHub Issue/PR 状态，请检查该主机的连接和 gh 登录。'
     }
   },
-  deliveryLabel: '交付',
   deliveryPhases: {
     'preparing-pr': '未核实关联 PR',
     'draft-pr': '草稿 PR',
@@ -746,8 +773,8 @@ const ZH_CN: Messages = {
   loadingBody: '正在读取 Orca 工作树、关联 Issue 与实时 Agent 会话。',
   emptyTitle: '暂无已关联的 GitHub Issue',
   emptyBody:
-    '将 GitHub Issue 关联到 Orca 工作树后即可在此追踪进度，也可展开下方「未归属工作树」查看实时状态。',
-  noMatchesTitle: '没有匹配的 Issue',
+    '将 GitHub Issue 关联到 Orca 工作树后即可在此追踪进度。',
+  noMatchesTitle: '没有匹配的结果',
   noMatchesBody: '请调整项目筛选或搜索关键词后重试。',
   clearFilters: '清除筛选',
   jumpAction: '跳转',
@@ -765,14 +792,16 @@ const ZH_CN: Messages = {
     'focus-unavailable': '桌面窗口未能切换焦点，可尝试直接打开工作树。',
     'permission-denied': '请在 Orca 插件设置中授予 workspace:write 权限以支持跳转。'
   },
-  completedSectionTitle: (n) => `已完成 (${n})`,
+  completedSectionTitle: (n) => `已完成 Issue (${n})`,
   completedEmpty: '暂无已完成的 Issue。已关闭的 Issue 由 GitHub 核实，Agent 活动单独显示。',
   completedSyncOff: '暂无已完成的 Issue。尚未开启 GitHub 同步。Agent 空闲或本轮完成，都不会将 Issue 标为已完成。',
   completedNoMatches: '当前项目和搜索条件下没有已完成的 Issue。',
-  unassignedSectionTitle: (n) => `未归属工作树 (${n})`,
-  unassignedSectionDesc: '未关联或关联信息不明确的工作树会保留在此供排查。',
+  showTrees: '展开其余工作树',
+  hideTrees: '收起其余工作树',
+  extraTrees: n => `另有 ${n} 个运行中工作树，未计入 Issue 数`,
+  otherProjects: '其他项目',
   unassignedReasonUnlinked: '未关联',
-  unassignedReasonAmbiguous: '关联不明确',
+  unassignedReasonAmbiguous: '关联待核实',
   detachedSectionTitle: (n) => `未绑定工作树的 Agent (${n})`,
   detachedSectionDesc: '缺少 workspaceId 的 Agent 状态事件独立展示，不会误挂到 Issue。',
   statusBarText: (issues, attention, working, degraded) => {

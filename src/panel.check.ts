@@ -37,6 +37,17 @@ const degradedSnapshot = buildSnapshot({
 })
 
 export default defineCheck({
+  treesOnly: {
+    theme: 'dark', requests: { 'issues.snapshot': () => buildSnapshot({ issues: [], uniqueIssueCount: 0 }) }
+  },
+  mixedProjects: {
+    theme: 'light', requests: { 'issues.snapshot': () => {
+      const snapshot = completedSnapshot()
+      const tree = snapshot.unassignedWorkspaces[0]
+      tree.agents = [{ ...snapshot.issues[0].agents[0], activityState: 'working', live: true, stale: false }]
+      return snapshot
+    } }
+  },
   multiHost: {
     theme: 'dark', requests: { 'issues.snapshot': () => multiHostSnapshot() }
   },

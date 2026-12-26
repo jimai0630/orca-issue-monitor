@@ -3,6 +3,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
+import { botHomePath } from '../domain/bot-homes'
 import { hostKey, REMOTE_FRESH_MS } from '../domain/hosts'
 import { isStale } from '../domain/agent-display'
 import type { MonitorSnapshot, SessionCandidate, SessionComparison } from '../protocol'
@@ -14,6 +15,7 @@ import type { AgentRecord, HostObservation } from '../protocol'
 import type { CliDiscoveryResult } from './cli-discovery'
 
 export interface PairedSnapshot {
+  excludedFolderKeys?: Set<string>
   runtimeId?: string
   host: HostObservation
   workspaces: HostWorkspaceRecord[]
@@ -27,7 +29,7 @@ interface Page {
   covered: boolean
   rows: Record<string, unknown>[]
 }
-type Metadata = (cli: string, id: string, kind: 'worktree' | 'agent') => Promise<Page | null>
+type Metadata = (cli: string, id: string, kind: 'worktree' | 'agent' | 'folder', folderId?: string) => Promise<Page | null>
 
 const pinPattern = /^runtime:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 
@@ -48,6 +50,13 @@ export async function readHostPin(file: URL) {
 const header = 'select(.ok == true) | {runtimeId: ._meta.runtimeId, truncated: .result.truncated, ' +
   'covered: (.result.hostScope.hostIds | index("local") != null), rows: '
 const projection = {
+  // Compare the native folder path inside jq. Only return the decision and
+  // identity required to bind it to this request, never the remote path.
+  folder: 'select(.ok == true) | {runtimeId: ._meta.runtimeId, truncated: false, ' +
+    'covered: (.result.worktree.hostId == "local"), rows: [.result.worktree | {id, ' +
+    'botHome: (.path | if type == "string" then ' +
+    'split("\\\\") | join("/") | select(test("^(/|[a-zA-Z]:/|~/)")) | ' +
+    'test(' + JSON.stringify(botHomePath.source) + ') else null end)}]}',
   worktree: 'def link: if type == "object" then {provider,type,number,title,url} else null end; ' +
     header + '[.result.worktrees[] | select(.hostId == "local") | {id,hostId,projectId,displayName,branch,lastActivityAt,linkedIssue,' +
     'executionHostId:.identity.executionHostId,linkedWorkItem:(.linkedWorkItem|link),' +
@@ -56,9 +65,11 @@ const projection = {
     'folderName:(if (.worktreeId | type == "string" and startswith("folder:")) then .workspace else null end)}]}'
 }
 
-const listMetadata: Metadata = async (cli, environmentId, kind) => {
+const listMetadata: Metadata = async (cli, environmentId, kind, folderId) => {
   if (!(await lstat('/usr/bin/jq').catch(() => null))?.isFile()) return null
-  const args = [kind, 'list', '--environment', environmentId, '--json']
+  const args = kind === 'folder'
+    ? ['worktree', 'show', '--worktree', folderId!, '--environment', environmentId, '--json']
+    : [kind, 'list', '--environment', environmentId, '--json']
   if (kind === 'worktree') args.push('--limit', '200')
   const timeout = 3500
   return new Promise(resolve => {
@@ -173,19 +184,50 @@ export async function collectPaired(
     result.agents.set(id, [])
   }
   const valid = sessions?.runtimeId === trees.runtimeId
+  const rows = valid ? sessions!.rows : []
+  // Only inspect native folder IDs already reported by the pinned runtime.
+  // Bound both fan-out and elapsed time. Unconfirmed entries are partial
+  // coverage, not evidence that the folder is a Bot or an ordinary project.
+  const folderIds = new Set<string>()
+  for (const row of rows) {
+    const key = row?.worktreeId
+    if (row?.hostId !== 'local' || typeof key !== 'string' || !key.startsWith('folder:') || aliases.has(key)) continue
+    if (/^folder:[a-zA-Z0-9_-]{1,128}$/.test(key)) folderIds.add(key)
+  }
+  const verified = new Set<string>()
+  const homes = new Set<string>()
+  const pending = folderIds.values()
+  const deadline = now() + 3500
+  const inspect = async () => {
+    while (now() < deadline) {
+      const key = pending.next().value
+      if (!key) return
+      const page = await list(cli, environment, 'folder', key).catch(() => null)
+      if (!page?.covered || page.truncated || page.runtimeId !== trees.runtimeId || page.rows.length !== 1) continue
+      const folder = page.rows[0]
+      if (folder?.id !== key || typeof folder.botHome !== 'boolean') continue
+      if (folder.botHome) {
+        homes.add(key)
+        result.excludedFolderKeys ??= new Set()
+        result.excludedFolderKeys.add(hostKey(pin, 'paired:' + opaque([pin, key])))
+      } else verified.add(key)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(folderIds.size, 4) }, inspect))
   const seen = new Set<string>()
   let unmatched = 0
   let folderAgents = 0
-  for (const row of valid ? sessions!.rows : []) {
+  for (const row of rows) {
     if (row?.hostId !== 'local') continue
-    const folder = typeof row.worktreeId === 'string' && row.worktreeId.startsWith('folder:')
-    if (folder && typeof row.worktreeId === 'string' && !aliases.has(row.worktreeId)) {
+    if (typeof row.worktreeId === 'string' && row.worktreeId.startsWith('folder:') && !aliases.has(row.worktreeId)) {
+      if (homes.has(row.worktreeId)) continue
+      if (!verified.has(row.worktreeId)) { partial = true; continue }
       // agent list also reports folder workspaces, which worktree list does not
       // enumerate. Keep their sessions inspectable without guessing an issue.
       const id = 'paired:' + opaque([pin, row.worktreeId])
       aliases.set(row.worktreeId, id)
       const name = label(row.folderName) || 'Folder'
-      result.workspaces.push({ id, name, path: name, branch: null, hostId: pin, kind: 'folder' })
+      result.workspaces.push({ id, name, path: name, branch: null, hostId: pin, kind: 'folder', folderVerified: true })
       result.agents.set(id, [])
     }
     const workspaceId = typeof row.worktreeId === 'string' && aliases.get(row.worktreeId)
@@ -199,7 +241,7 @@ export async function collectPaired(
     const key = opaque([pin, workspaceId, session || 'unidentified-' + seen.size])
     if (seen.has(key)) { partial = true; continue }
     seen.add(key)
-    if (folder) folderAgents++
+    if (typeof row.worktreeId === 'string' && verified.has(row.worktreeId)) folderAgents++
     const lastObservedAt = typeof row.updatedAt === 'number' && row.updatedAt > 0 && row.updatedAt <= at
       ? row.updatedAt : at
     result.agents.get(workspaceId)!.push({

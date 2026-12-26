@@ -1,3 +1,6 @@
+import { buildSnapshot } from '../fixtures/panel-fixtures'
+import { filterCachedFolders } from './bot-homes'
+import { hostKey } from './hosts'
 import { assert, describe, test } from 'orca/testing'
 import { ActivityTracker } from './activity'
 import { reconcileSnapshot, selectVisibleIssues } from './grouping'
@@ -368,4 +371,49 @@ describe('GitHub issue identity and grouping (Issues #1 & #2)', () => {
     assert.equal(byTitle.active.length, 1)
     assert.equal(byTitle.active[0].canonicalKey, 'github:github.com:acme/beta#42')
   })
+})
+
+test('only native Bot homes are excluded, including unknown hosts and degraded history', () => {
+  const folder = { kind: 'folder' as const, name: 'Same name', branch: null,
+    path: '/Users/example/.orca/bots/renamed', hostId: 'local', id: 'folder:example' }
+  const baseline = buildSnapshot()
+  const previous = buildSnapshot()
+  const base = previous.unassignedWorkspaces[0]
+  previous.unassignedWorkspaces = [
+    { ...base, ...folder, workspaceId: 'folder:legacy', stale: true },
+    { ...base, ...folder, workspaceId: 'paired:' + 'a'.repeat(64), path: 'Same name', hostId: 'remote' }
+  ]
+  const snap = buildSnapshot({}, {
+    hostTruncated: true, previousSnapshot: previous,
+    hostWorkspaces: [...SYNTHETIC_HOST_WORKSPACES, folder,
+      { ...folder, id: 'folder:unknown', hostId: null, path: '/home/example/.orca/bots/renamed/' },
+      { ...folder, id: 'folder:remote', hostId: 'remote', path: 'C:\\Users\\test\\.orca\\bots\\test' },
+      { ...folder, id: 'folder:regular', path: '/Users/example/repo/.orca/bots/other' },
+      { ...folder, id: 'real-worktree', kind: 'worktree' }]
+  })
+  assert.deepEqual(snap.unassignedWorkspaces.filter(w => w.name === folder.name).map(w => w.workspaceId).sort(),
+    ['folder:regular', 'real-worktree'])
+  assert.equal(snap.uniqueIssueCount, baseline.uniqueIssueCount)
+  assert.equal(snap.issues.flatMap(i => i.agents).length, baseline.issues.flatMap(i => i.agents).length)
+})
+
+test('cached counts and stale carry-over exclude Bot homes but keep verified ordinary folders', () => {
+  const old = buildSnapshot()
+  const base = old.unassignedWorkspaces[0]
+  const folder = { ...base, kind: 'folder' as const, workspaceId: 'paired:old', hostId: 'remote',
+    name: 'Ordinary', path: 'Ordinary', agents: old.issues.flatMap(i => i.agents).slice(0, 1) }
+  const safe = { ...folder, folderVerified: true as const, workspaceId: 'paired:verified' }
+  old.unassignedWorkspaces = [folder, safe, { ...folder, hostId: 'local', workspaceId: 'folder:old',
+    path: '/Users/test/.orca/bots/old' }]
+  old.sourceHealth.hosts = [
+    { id: 'local', state: 'local', name: null, observedAt: 10, agents: 3, worktrees: 2 },
+    { id: 'remote', state: 'paired', name: null, observedAt: 10, agents: 4, folderAgents: 2, worktrees: 1 }
+  ]
+  const cleaned = filterCachedFolders(old)
+  assert.deepEqual(cleaned.unassignedWorkspaces, [safe])
+  assert.deepEqual(cleaned.sourceHealth.hosts!.map(h => [h.agents, h.worktrees, h.folderAgents ?? 0]), [[2,1,0], [3,1,1]])
+  const partial = { previousSnapshot: cleaned, hostTruncated: true }
+  assert.ok(buildSnapshot({}, partial).unassignedWorkspaces.some(w => w.workspaceId === safe.workspaceId))
+  const excludedFolderKeys = new Set([hostKey(safe.hostId, safe.workspaceId)])
+  assert.ok(!buildSnapshot({}, { ...partial, excludedFolderKeys }).unassignedWorkspaces.some(w => w.workspaceId === safe.workspaceId))
 })

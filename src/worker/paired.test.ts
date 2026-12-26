@@ -5,7 +5,7 @@ import { SYNTHETIC_AGENTS_BY_WORKSPACE, SYNTHETIC_BASE_TIME as now,
 import { activateWithOptions, deactivate } from '../worker'
 import { collectPaired } from './paired'
 import type { CliDiscoveryResult } from './cli-discovery'
-import { canCleanRecords } from '../domain/agent-display'
+import { canDismissRecord } from '../domain/agent-display'
 
 const id = 'runtime:00000000-0000-0000-0000-000000000012'
 const local: CliDiscoveryResult = {
@@ -22,6 +22,8 @@ const trees = { runtimeId: 'paired-runtime', covered: true, truncated: false,
   rows: [{ ...tree }, { ...tree, id: 'not-this-host', hostId: 'ssh:elsewhere' }] }
 const agents = { ...trees, rows: [remoteAgent, { ...remoteAgent, orcaSessionId: 'folder-agent',
   worktreeId: 'folder:example', folderName: 'Example folder' }] }
+
+const ordinary = { ...trees, rows: [{ id: 'folder:example', botHome: false }] }
 
 test('no name-only, missing, duplicated, mismatched, disabled or unverified pairing can trigger reads', async () => {
   let calls = 0
@@ -42,10 +44,10 @@ test('only pinned metadata survives, and foreign local IDs are never actionable'
   const paired = await collectPaired(local, id, '', () => now, async (_, target, kind) => {
     assert.equal(target, id.slice(8))
     requested.push(kind)
-    return kind === 'worktree' ? trees : agents
+    return kind === 'worktree' ? trees : kind === 'folder' ? ordinary : agents
   })
   assert.ok(paired)
-  assert.deepEqual(requested, ['worktree', 'agent'])
+  assert.deepEqual(requested, ['worktree', 'agent', 'folder'])
   assert.equal(paired.host.state, 'paired')
   assert.equal(paired.host.agents, 2)
   assert.equal(paired.host.worktrees, 1)
@@ -66,6 +68,7 @@ test('mismatched runtimes, truncation, ambiguous tree IDs and missing responses 
     [{ ...trees, rows: [tree, tree] }, agents, 'partial']
   ] as const) {
     const snap = await collectPaired(local, id, '', () => now, async (_, __, kind) => {
+      if (kind === 'folder') return ordinary
       const value = kind === 'worktree' ? ws : sessions
       return value ? { ...value, rows: value.rows.map(row => ({ ...row })) } : null
     })
@@ -90,6 +93,7 @@ test('paired waiting wins once, incomplete refresh keeps history and local clean
       now: () => clock,
       cliDiscoverer: async () => local,
       pairedReader: async input => collectPaired(input, id, '', () => clock, async (_, __, kind) => {
+        if (kind === 'folder') return ordinary
         if (phase === 'lost') return null
         if (kind === 'worktree') return trees
         return phase === 'ok' ? agents : null
@@ -107,7 +111,7 @@ test('paired waiting wins once, incomplete refresh keeps history and local clean
     assert.equal(live.unassignedWorkspaces.filter(w => w.hostId === id).length, 1)
     assert.equal(live.sourceHealth.omittedHosts.length, 0)
     const remote = issue.agents.find(a => a.remoteHostId)!
-    assert.equal(canCleanRecords(live, issue, [remote]), false)
+    assert.equal(canDismissRecord(issue, remote), false)
     const request = { hostId: id, issueKey: issue.canonicalKey, sessionKey: remote.sessionKey,
       observedAt: now, candidate: remoteAgent.orcaSessionId }
     const compare = (patch = {}) => worker.request('issues.compareSession', { ...request, ...patch })
@@ -134,7 +138,7 @@ test('paired waiting wins once, incomplete refresh keeps history and local clean
       const observation = snap.sourceHealth.hosts!.find(h => h.id === id)!
       assert.equal(observation.state, phase === 'lost' ? 'unavailable' : 'partial')
       assert.equal(observation.observedAt, now + 5000)
-      assert.ok(canCleanRecords(snap, beta, beta.agents.filter(a => !a.remoteHostId)))
+      assert.ok(beta.agents.filter(a => !a.remoteHostId).every(a => canDismissRecord(beta, { ...a, live: false })))
     }
     assert.ok(host.callsOf('agents.list').every(c => !JSON.stringify(c).includes('paired:')))
   } finally { await worker.deactivate() }
@@ -194,4 +198,25 @@ test('a shared issue is queried once per identity, an unbound host fails closed 
     assert.equal(queries.some(q => q.includes(id) || q.includes('sess-') || q.includes('/synthetic/')), false)
     assert.ok(host.callsOf('agents.list').every(c => !JSON.stringify(c).includes('paired:')))
   } finally { await worker.deactivate() }
+})
+
+test('paired folder identity is scoped, deduplicated and independent of display names and Git activity', async () => {
+  const calls: string[] = []
+  const paired = await collectPaired(local, id, '', () => now, async (_, target, kind, folderId) => {
+    assert.equal(target, id.slice(8))
+    if (kind === 'worktree') return trees
+    if (kind === 'agent') return { ...agents, rows: [remoteAgent, ...['home', 'home', 'safe', 'wrong', 'lost', 'bad'].map((slug, i) =>
+      ({ ...remoteAgent, orcaSessionId: String(i), worktreeId: 'folder:' + slug, folderName: 'Same name' }))] }
+    calls.push(folderId!)
+    if (folderId === 'folder:lost') return null
+    return { ...trees, runtimeId: folderId === 'folder:wrong' ? 'elsewhere' : trees.runtimeId,
+      rows: [{ id: folderId === 'folder:bad' ? 'folder:another' : folderId, botHome: folderId === 'folder:home' }] }
+  })
+  assert.equal(calls.length, 5)
+  assert.equal(paired?.host.state, 'partial')
+  assert.equal(paired?.host.agents, 2)
+  assert.equal(paired?.host.folderAgents, 1)
+  assert.equal(paired?.workspaces.filter(w => w.kind === 'folder').length, 1)
+  assert.equal(paired?.worktrees.length, 1)
+  assert.ok(!JSON.stringify(paired).includes('folder:home'))
 })

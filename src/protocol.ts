@@ -214,6 +214,7 @@ export interface WorktreeSummary {
 }
 
 export interface UnassignedWorkspace {
+  folderVerified?: true
   workspaceId: string
   kind: 'worktree' | 'folder'
   name: string
@@ -222,6 +223,7 @@ export interface UnassignedWorkspace {
   hostId: string | null
   projectId: string | null
   projectName: string | null
+  pullRequestNumbers?: number[]
   reason: 'unlinked' | 'ambiguous'
   detail: string | null
   agents: AgentRecord[]
@@ -378,7 +380,21 @@ export interface MonitorSettingsSnapshot {
   enableGitHubSync: boolean
 }
 
+export interface IsolationRequest {
+  scope: string
+  workspaceId: string
+  instance: string
+  sessionKey: string | null
+  stage: 'prepare' | 'confirm' | 'cancel'
+  nonce: string
+}
+export type IsolationReply =
+  | { status: 'prepared'; nonce: string }
+  | { status: 'closed' | 'deleted' | 'dirty' | 'blocked' | 'unknown' | 'unsynced' }
+
 export interface MonitorSnapshot {
+  // Display hint only. Never persisted or accepted as proof of eligibility.
+  isolation?: { workspaceId: string; instance: string; sessions: string[] }
   agentArtwork?: AgentArtwork[]
   version: 1
   generatedAt: number
@@ -395,7 +411,7 @@ export interface MonitorSnapshot {
 }
 
 export interface AgentActionRequest {
-  action: 'locate-to-close' | 'remove' | 'clean-stale'
+  action: 'locate-to-close' | 'dismiss-stale'
   issueKey: string
   targets: { sessionKey: string; revision: string }[]
   confirmed: boolean
@@ -406,8 +422,8 @@ export type AgentActionResult =
 
 // Only the worker retains the original record. The panel can return a receipt
 // for its last single removal, never supply session data to restore.
-export type AgentActionReply = AgentActionResult | { status: 'removed'; undoId: string }
-export type UndoRemovalResult = 'restored' | 'expired' | 'changed' | 'incomplete' | 'unavailable'
+export type AgentActionReply = AgentActionResult | { status: 'removed'; undoId: string; cacheWarning?: boolean }
+export type UndoRemovalResult = 'restored' | 'restoredUncached' | 'expired' | 'changed' | 'incomplete' | 'unavailable'
 
 export interface NavigationDestination {
   kind: 'terminal' | 'workspace'
@@ -481,6 +497,7 @@ declare module 'orca' {
     }
     'issues.compareSession': { input: SessionCandidate; output: SessionComparison }
     'issues.navigate': { input: NavigateRequest; output: NavigateResult }
+    'issues.isolation': { input: IsolationRequest; output: IsolationReply }
     'issues.agentAction': { input: AgentActionRequest; output: AgentActionReply }
     'issues.undoRemoval': { input: { undoId: string }; output: UndoRemovalResult }
   }

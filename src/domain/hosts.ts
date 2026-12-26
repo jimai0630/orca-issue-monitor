@@ -1,3 +1,4 @@
+import type { AgentScope } from './agent-scope'
 import type { AgentRecord, HostObservation, IssueGroup, MonitorSnapshot, WorktreeSummary } from '../protocol'
 import type { ReconcileInput } from './grouping'
 
@@ -18,7 +19,7 @@ export function sharedTerminal(snapshot: MonitorSnapshot | null, terminalId: str
   return snapshot.issues.some(i => i.worktrees.some(matches)) || snapshot.unassignedWorkspaces.some(matches)
 }
 
-export function localTarget(issue: IssueGroup, agent: AgentRecord) {
+export function localTarget(issue: AgentScope, agent: AgentRecord) {
   if (agent.remoteHostId || !agent.workspaceId || agent.detached) return false
   if (issue.stale && !issue.worktrees.some(w => w.stale && w.hostId !== 'local')) return false
   const trees = issue.worktrees.filter(w => w.workspaceId === agent.workspaceId)

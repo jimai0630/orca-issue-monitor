@@ -1,5 +1,5 @@
 import { afterEach, assert, describe, mockHost, mount, test, type TestPanel } from 'orca/testing'
-import { SYNTHETIC_BASE_TIME } from './fixtures/discovery-fixtures'
+import { SYNTHETIC_BASE_TIME, SYNTHETIC_CLI_WORKTREES } from './fixtures/discovery-fixtures'
 import {
   agentMenuSnapshot,
   buildSnapshot,
@@ -39,7 +39,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ testId: 'filter:progress', text: 'Active' }))
     assert.ok(panel.find({ testId: 'filter:merge', text: 'Merge' }))
     assert.ok(panel.find({ testId: 'query:snapshot', text: /Updated/ }))
-    assert.ok(panel.find({ text: /2 other agents still working/ }))
+    assert.ok(panel.find({ text: /2 active/ }))
     assert.equal(panel.find({ text: /Local preview|Inspect idle worktree/ }), null)
     assert.ok(panel.find({ type: 'ListItem', text: /Claude API.*Waiting/ }))
     assert.equal(panel.find({ type: 'ListItem', text: /Codex Sync/ }), null)
@@ -47,7 +47,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     await panel.press({ testId: 'filter:attention' })
     assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
     await panel.press({ testId: 'filter:progress' })
-    assert.ok(panel.find({ type: 'EmptyState', label: 'No matching issues' }))
+    assert.ok(panel.find({ type: 'EmptyState', label: 'No matching results' }))
     await panel.press({ text: 'Clear filters' })
     assert.equal(panel.find({ testId: 'filter:all' })?.props.current, true)
 
@@ -58,7 +58,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*Idle/ }))
     await panel.press({ testId: 'repo:acme/alpha' })
     assert.ok(panel.find({ text: /Stabilize reconnect queue/ }))
-    await panel.press({ text: '1 worktree · 1 agent' })
+    await panel.press({ text: /1 agent/ })
     assert.equal(panel.find({ type: 'ListItem', text: /Codex Sync/ }), null)
 
     await panel.type({ label: 'Search issues' }, '#43')
@@ -79,7 +79,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     await panel.press({ testId: 'query:snapshot' })
     assert.ok(panel.find({ type: 'Text', text: /1 项缺少有效状态/ }))
     assert.equal(panel.find({ type: 'Badge', text: '待识别' }), null)
-    await panel.press({ text: '1 工作树 · 1 Agent' })
+    await panel.press({ text: '1 Agent' })
     assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*空闲/ }))
     assert.equal(panel.find({ text: /本地预览|复核空闲工作树/ }), null)
     await panel.press({ text: 'EN' })
@@ -102,7 +102,6 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ type: 'Text', text: /GitHub sync is off/ }))
     await panel.press({ testId: 'filter:all' })
     assert.ok(panel.find({ testId: 'repo:acme/beta' }))
-    assert.equal(panel.find({ testId: 'repo:completed:acme/beta' }), null)
     await panel.press({ text: '中文' })
     await panel.press({ testId: 'filter:completed', text: '已完成' })
     assert.ok(panel.find({ type: 'Text', text: /空闲或本轮完成，都不会将 Issue 标为已完成/ }))
@@ -110,8 +109,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ type: 'Text', text: /暂无已完成的 Issue。已关闭/ }))
     await panel.post('issues.updated', completedSnapshot())
     assert.ok(panel.find({ testId: 'filter:completed', text: /已完成\s*1/ }))
-    assert.ok(panel.find({ testId: 'repo:completed:acme/beta' }))
-    assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
+    assert.ok(panel.find({ testId: 'repo:acme/beta' }))
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
   })
@@ -128,29 +126,29 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ testId: 'filter:progress', text: 'Active' }))
     assert.ok(panel.find({ testId: 'filter:completed', text: /Done\s*1/ }))
     assert.ok(panel.find({ testId: 'filter:merge', text: 'Merge' }))
-    assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
+    assert.ok(panel.find({ testId: 'repo:acme/beta' }))
     assert.ok(panel.find({ label: 'Completed (1)' }))
-    assert.equal(panel.find({ testId: 'repo:completed:acme/beta' }), null)
+    assert.equal(panel.find({ testId: 'title:github:github.com:acme/beta#42' }), null)
     await panel.type({ label: 'Search issues' }, 'cursor drift')
-    assert.ok(panel.find({ testId: 'repo:completed:acme/beta' }))
+    assert.ok(panel.find({ testId: 'title:github:github.com:acme/beta#42' }))
     assert.equal(panel.find({ type: 'EmptyState' }), null)
     await panel.press({ type: 'ListItem', text: /#42.*Fix incremental sync/ })
     assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*Idle/ }))
     await panel.toggle({ label: 'Completed (1)' })
-    assert.equal(panel.find({ testId: 'repo:completed:acme/beta' }), null)
+    assert.equal(panel.find({ testId: 'title:github:github.com:acme/beta#42' }), null)
     await panel.type({ label: 'Search issues' }, '', { replace: true })
     await panel.press({ testId: 'filter:attention' })
     assert.equal(panel.find({ label: 'Completed (1)' }), null)
     assert.ok(panel.find({ testId: 'repo:acme/alpha' }))
     await panel.press({ testId: 'filter:completed' })
     assert.equal(panel.find({ testId: 'repo:acme/alpha' }), null)
-    assert.equal(panel.findAll({ testId: 'repo:completed:acme/beta' }).length, 1)
+    assert.equal(panel.findAll({ testId: 'repo:acme/beta' }).length, 1)
     assert.equal(panel.find({ label: 'Completed (1)' }), null)
     await panel.press({ testId: 'query:filters' })
     await panel.select({ label: 'Project' }, 'acme/alpha')
     assert.ok(panel.find({ testId: 'filter:completed', text: 'Done' }))
     assert.ok(panel.find({ type: 'Text', text: /No completed issues match/ }))
-    assert.equal(panel.find({ testId: 'repo:completed:acme/beta' }), null)
+    assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
@@ -173,7 +171,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(panel.find({ testId: 'repo:acme/beta' }), null)
     await panel.press({ testId: 'filter:all' })
     assert.equal(panel.find({ type: 'Badge', text: '待识别' }), null)
-    assert.ok(panel.find({ type: 'Badge', text: '已过期' }))
+    assert.ok(panel.find({ type: 'Text', text: /GitHub.*过期/ }))
     await panel.press({ type: 'ListItem', text: /Fix incremental sync/ })
     assert.ok(panel.find({ type: 'Text', text: /GitHub.*过期/ }))
     assert.equal(panel.find({ type: 'Badge', text: /PR #108/ }), null)
@@ -187,7 +185,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     })
     assert.ok(panel.find({ testId: 'filter:completed', text: '已完成' }))
     assert.ok(panel.find({ testId: 'filter:attention', text: /待处理\s*1/ }))
-    await panel.toggle({ label: '过期 (2)' })
+    assert.equal(panel.find({ label: '过期 (2)' }), null)
     const rows = [
       ['success', '已完成', 'Completed'], ['failure', '执行失败', 'Failed'],
       ['sess-alpha-42-tests', '运行中', 'Running'], ['sess-alpha-42-api', '待确认', 'Waiting'],
@@ -254,21 +252,20 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(panel.find(stale), null)
     await panel.type(search, 'Old review 1')
     assert.ok(panel.find({ testId: 'repo:acme/beta' }))
-    assert.ok(panel.find({ testId: 'repo:completed:acme/alpha' }))
+    assert.ok(panel.find({ testId: 'title:' + archived.canonicalKey }))
     assert.ok(panel.find(stale))
     assert.ok(panel.find({ text: '匹配 1 个会话' }))
     assert.equal(panel.find({ text: '清理过期记录' }), null)
-    await panel.toggle({ label: '过期 (2)' })
-    assert.equal(panel.find(stale), null)
+    assert.equal(panel.find({ label: '过期 (2)' }), null)
     await panel.type(search, 'Old review', { replace: true })
     assert.ok(panel.find(stale))
     assert.ok(panel.find({ text: '匹配 2 个会话' }))
-    assert.ok(panel.find({ text: '清理过期记录' }))
+    assert.equal(panel.find({ text: '清理过期记录' }), null)
     await panel.type(search, 'Gemini CLI', { replace: true })
     assert.ok(panel.find({ testId: 'session:gemini-1' }))
-    assert.equal(panel.find(stale), null)
+    assert.ok(panel.find(stale))
     await panel.type(search, '', { replace: true })
-    assert.equal(panel.find({ testId: 'repo:completed:acme/alpha' }), null)
+    assert.equal(panel.find({ testId: 'title:' + archived.canonicalKey }), null)
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.refusals, [])
   })
@@ -285,7 +282,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     const sights = () => panel!.findAll({ type: 'Image' })
       .filter(img => String(img.props.src).startsWith('assets/locate-'))
     const expected = (theme: 'light' | 'dark') => [
-      'assets/agents/antigravity.png', 'assets/agents/claude.png',
+      'assets/agents/antigravity.png', ...Array(3).fill('assets/agents/claude.png'),
       'assets/agents/codex-' + theme + '.png', 'assets/agents/gemini.png'
     ]
     assert.deepEqual(images(), expected('dark'))
@@ -296,7 +293,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ testId: codex.sessionKey, text: /Codex.*Review changes/ }))
     assert.equal(panel.find({ testId: codex.sessionKey })?.props.icon, undefined)
     assert.equal(panel.findAll({ type: 'Box' }).filter(({ props }) =>
-      props.width === 14 && props.height === 14 && props.shrink === false).length, 4)
+      props.width === 14 && props.height === 14 && props.shrink === false).length, 6)
     assert.ok(panel.find({ testId: 'detail:' + codex.sessionKey, label: /Codex.*Review changes/ }))
     assert.ok(panel.find({ type: 'ListItem', text: /Gemini CLI.*Write tests/ }))
     assert.ok(panel.find({ type: 'ListItem', text: /Antigravity.*UI review/ }))
@@ -335,7 +332,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(panel.find({ testId: 'locate:' + stale.sessionKey }), null)
     assert.equal(panel.find({ testId: 'recheck:' + stale.sessionKey }), null)
     await panel.type({ label: 'Search issues' }, '', { replace: true })
-    assert.equal(panel.find({ testId: stale.sessionKey }), null)
+    assert.ok(panel.find({ testId: stale.sessionKey }))
     await panel.toggle({ label: 'Detached agents (1)' })
     assert.equal(panel.findAll({ type: 'Image' }).filter((img) =>
       img.props.src === 'assets/agents/codex-dark.png').length, 2)
@@ -413,7 +410,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       assert.ok(panel.find({ testId: 'locate:' + key, type: 'ListItem' }))
       assert.ok(panel.find({ type: 'List', label }))
       assert.equal(panel.find({ testId: 'detail:' + key })?.props.icon, 'info')
-      assert.equal(panel.find({ testId: 'remove:' + key }), null)
+      assert.equal(panel.find({ testId: 'remove:' + key })?.props.disabled, true)
       assert.equal(panel.find({ testId: 'recheck:' + key }), null)
       await panel.press({ testId: 'detail:' + key })
       assert.ok(panel.find({ testId: 'detail:' + key, label: /Hide details/ }))
@@ -433,7 +430,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ type: 'Text', text: /Turn ended/ }))
     await panel.press({ testId: 'detail:' + key })
     assert.equal(panel.find({ text: /Original name/ }), null)
-    const remove = panel.find({ testId: 'remove:' + key, label: /Remove only the monitor record.*Gemini CLI/ })
+    const remove = panel.find({ testId: 'remove:' + key, label: /Delete Agent session.*Gemini CLI/ })
     assert.equal(remove?.props.variant, 'ghost')
     assert.ok(remove?.props.tone !== 'danger')
     assert.equal(remove?.props.icon, 'delete')
@@ -475,7 +472,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
       ...snap, issues: [{ ...issue, agents: issue.agents.map(a => ({ ...a, stateStartedAt: null })) }]
     })
     assert.equal(panel.find({ testId: 'locate:' + key }), null)
-    assert.equal(panel.find({ testId: 'remove:' + key }), null)
+    assert.equal(panel.find({ testId: 'remove:' + key })?.props.disabled, true)
     assert.ok(panel.find({ testId: 'recheck:' + key }))
     await panel.press({ testId: key })
     assert.ok(panel.find({ text: /无法核实会话身份/ }))
@@ -485,7 +482,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.deepEqual(panel.refusals, [])
   })
 
-  test('the trash button removes one ended record directly and undo survives an empty search', async () => {
+  test('expired records clear with one click and undo survives an empty search', async () => {
     const snap = agentMenuSnapshot()
     const issue = snap.issues[0]
     const key = 'session:old-0'
@@ -511,10 +508,11 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(panel.find({ testId: 'recheck:' + key }), null)
     await panel.press({ testId: 'detail:' + key, label: /Details · Ended/ })
     assert.ok(panel.find({ text: /Turn ended/ }))
-    const trash = { testId: 'remove:' + key, label: /Remove only the monitor record.*Old review 0/ }
+    const trash = { testId: 'remove:' + key, label: /Clear only this monitor record.*Old review 0/ }
     assert.equal(panel.find(trash)?.props.icon, 'delete')
     await panel.press(trash)
-    assert.deepEqual(calls.map(req => [req.action, req.targets.map(t => t.sessionKey)]), [['remove', [key]]])
+    assert.deepEqual(calls.map(req => [req.action, req.confirmed, req.targets[0].sessionKey]),
+      [['dismiss-stale', false, key]])
     assert.equal(panel.find({ text: /Remove locally|Only the local list changes|Turn ended/ }), null)
     assert.ok(panel.find({ text: 'Undo' }))
     await panel.post('issues.updated', {
@@ -532,7 +530,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.deepEqual(panel.refusals, [])
   })
 
-  test('one click on idle trash only sends remove, keeps undo across filters, and allows retry', async () => {
+  test('idle trash explains blocked close, expired records support undo across filters and retry', async () => {
     const snap = agentMenuSnapshot()
     const calls: AgentActionRequest[] = []
     const undo: string[] = []
@@ -552,12 +550,12 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
         }
       } })
     })
-    const trash = { testId: 'remove:session:gemini-1', label: /仅移除监控记录.*Gemini CLI/ }
-    assert.equal(panel.find(trash)?.props.icon, 'delete')
-    await panel.press(trash)
-    assert.equal(panel.find({ text: /仅移除记录|取消|移除 1 条记录/ }), null)
-    assert.deepEqual(calls.map(req => [req.action, req.targets.map(t => t.sessionKey)]),
-      [['remove', ['session:gemini-1']]])
+    await panel.press({ testId: 'remove:session:gemini-1' })
+    assert.ok(panel.find({ text: /没有关闭权限/ }))
+    assert.equal(panel.find({ text: '关闭并移除' })?.props.disabled, true)
+    assert.equal(calls.length, 0)
+    await panel.press({ text: '取消' })
+    await panel.press({ testId: 'remove:session:old-0' })
     await panel.press({ testId: 'filter:merge' })
     await panel.press({ text: '撤销' })
     assert.ok(panel.find({ text: /数据不完整/ }))
@@ -586,17 +584,16 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     await panel.post('issues.updated', partial)
     assert.equal(panel.find({ text: 'Remove locally' }), null)
     assert.equal(panel.find({ testId: 'locate:session:gemini-1' }), null)
-    assert.equal(panel.find(remove), null)
+    assert.equal(panel.find(remove)?.props.disabled, true)
     assert.ok(panel.find({ testId: 'recheck:session:gemini-1' }))
     await panel.post('issues.updated', snap)
     assert.equal(panel.find({ text: 'Remove locally' }), null)
     assert.ok(panel.find(remove))
-    await panel.toggle({ label: 'Stale (2)' })
-    await panel.press({ text: 'Clear stale records' })
-    assert.ok(panel.find({ text: 'Remove locally' }))
+    await panel.press(remove)
+    assert.equal(panel.find({ text: 'Close and remove' })?.props.disabled, true)
     await panel.post('issues.updated', partial)
     await panel.post('issues.updated', snap)
-    assert.equal(panel.find({ text: 'Remove locally' }), null)
+    assert.equal(panel.find({ text: 'Close and remove' }), null)
     const issue = snap.issues[0]
     await panel.post('issues.updated', {
       ...snap, issues: [{ ...issue, agents: issue.agents.map((a) => ({ ...a, terminalId: null })) }]
@@ -606,72 +603,30 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ text: 'Open workspace' }))
     assert.ok(panel.find({ testId: 'recheck:session:gemini-1' }))
     assert.equal(panel.find({ testId: 'locate:session:gemini-1' }), null)
-    assert.equal(panel.find(remove), null)
+    assert.equal(panel.find(remove)?.props.disabled, true)
     assert.deepEqual(calls, [])
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.refusals, [])
   })
 
-  test('counts stale rows separately, rechecks, restricts reused panes and blocks incomplete cleanup', async () => {
+  test('keeps expired rows inline and dismisses a reused pane record directly', async () => {
     const snap = agentMenuSnapshot()
     const calls: AgentActionRequest[] = []
-    let refreshes = 0
-    panel = await mount(panelModule, {
-      locale: 'zh-CN', theme: 'dark',
-      host: mockHost({ requests: {
-        'issues.snapshot': snap,
-        'issues.refresh': () => { refreshes++; return snap },
-        'issues.agentAction': (req: AgentActionRequest) => { calls.push(req); return 'changed' }
-      } })
-    })
-    assert.ok(panel.find({ type: 'Button', text: /有效 4 · 过期 2/ }))
-    assert.equal(panel.find({ testId: 'session:old-0' }), null)
-    await panel.toggle({ label: '过期 (2)' })
-    assert.deepEqual(panel.findAll({ type: 'IconButton' })
-      .filter(btn => btn.key?.endsWith(':session:old-0')).map(btn => btn.props.icon), ['refresh', 'info', 'delete'])
-    assert.deepEqual(panel.findAll({ type: 'IconButton' })
-      .filter(btn => btn.key?.endsWith(':session:old-1')).map(btn => btn.props.icon), ['info', 'delete'])
-    assert.ok(panel.find({ testId: 'remove:session:old-0', label: /仅移除监控记录/ }))
-    assert.equal(panel.find({ testId: 'locate:session:old-0' }), null)
-    await panel.press({ testId: 'recheck:session:old-0', label: /重新检测/ })
-    assert.equal(refreshes, 1)
+    panel = await mount(panelModule, { locale: 'zh-CN', host: mockHost({ requests: {
+      'issues.snapshot': snap,
+      'issues.agentAction': (req: AgentActionRequest) => { calls.push(req); return { status: 'removed', undoId: 'old' } }
+    } }) })
+    assert.equal(panel.find({ type: 'Collapsible', label: /过期/ }), null)
+    assert.ok(panel.find({ testId: 'session:old-0', text: /已过期/ }))
+    assert.ok(panel.find({ testId: 'recheck:session:old-0' }))
+    assert.equal(panel.find({ testId: 'locate:session:old-1' }), null)
+    assert.equal(panel.find({ testId: 'remove:session:old-1' })?.props.disabled, false)
     await panel.press({ testId: 'detail:session:old-1' })
     assert.ok(panel.find({ text: /窗格已复用/ }))
-    assert.equal(panel.find({ testId: 'recheck:session:old-1' }), null)
-    assert.equal(panel.find({ testId: 'locate:session:old-1' }), null)
-    await panel.press({ testId: 'remove:session:old-1', label: /仅移除旧监控记录/ })
-    assert.equal(calls.length, 1)
-    assert.ok(panel.find({ text: /会话或状态已变化/ }))
-    assert.equal(panel.find({ text: '仅移除记录' }), null)
-    assert.equal(panel.find({ text: '撤销' }), null)
-    assert.equal(calls[0].action, 'remove')
-    assert.equal(calls[0].targets[0].sessionKey, 'session:old-1')
-    await panel.press({ text: '清理过期记录' })
-    assert.ok(panel.find({ text: '移除 2 条记录？' }))
-    assert.ok(panel.find({ type: 'Text', text: /终端和 Orca 会话历史保持不变/ }))
-    assert.equal(calls.length, 1)
-    await panel.press({ text: '取消' })
-    assert.equal(calls.length, 1)
-    await panel.press({ text: '清理过期记录' })
-    await panel.press({ text: '仅移除记录' })
-    assert.equal(calls[1].action, 'clean-stale')
-    assert.deepEqual(calls[1].targets.map((t) => t.sessionKey), ['session:old-0', 'session:old-1'])
-    await panel.post('issues.updated', {
-      ...snap, sourceHealth: { ...snap.sourceHealth, cli: 'partial', omittedHosts: ['offline'] }
-    })
-    await panel.press({ testId: 'detail:session:old-0' })
-    assert.equal(panel.find({ testId: 'remove:session:old-0' }), null)
-    assert.equal(panel.find({ text: '清理过期记录' }), null)
-    assert.ok(panel.find({ type: 'Text', text: /数据不全，暂停移除/ }))
-    assert.ok(panel.find({ testId: 'recheck:session:old-0' }))
-    await panel.press({ testId: 'detail:session:old-1' })
-    assert.ok(panel.find({ type: 'Text', text: /请先点顶部刷新/ }))
-    assert.equal(panel.find({ testId: 'recheck:session:old-1' }), null)
-    assert.equal(panel.find({ testId: 'remove:session:old-1' }), null)
-    assert.equal(calls.length, 2)
+    await panel.press({ testId: 'remove:session:old-1' })
+    assert.ok(panel.find({ text: '撤销' }))
+    assert.deepEqual(calls.map(r => r.action), ['dismiss-stale'])
     assert.deepEqual(panel.errors, [])
-    assert.deepEqual(panel.warnings, [])
-    assert.deepEqual(panel.refusals, [])
   })
 
   test('shows all source problems on request and keeps card choices across updates', async () => {
@@ -695,12 +650,12 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.findAll({ type: 'Box' }).some((box) =>
       box.props.width === 3 && box.props.background === 'accent'
     ))
-    assert.ok(panel.find({ text: '1 active' }))
+    assert.ok(panel.find({ text: /1 active/ }))
     assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync.*Running/ }))
     await panel.press({ testId: `title:${beta.canonicalKey}` })
     await panel.post('issues.updated', snap)
     assert.equal(panel.find({ type: 'ListItem', text: /Codex Sync/ }), null)
-    await panel.press({ text: '1 worktree · 1 agent' })
+    await panel.press({ text: /1 agent/ })
     assert.ok(panel.find({ type: 'ListItem', text: /Codex Sync/ }))
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
@@ -723,7 +678,8 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.equal(segments.length, 5)
     assert.ok(segments.every((box) => box.props.background === 'accent'))
     await panel.press({ type: 'ListItem', text: /Fix incremental sync/ })
-    assert.ok(panel.find({ text: 'Delivery: Waiting for CI' }))
+    assert.equal(panel.find({ text: 'Delivery: Waiting for CI' }), null)
+    assert.equal(panel.findAll({ type: 'Text', text: /PR #107.*CI pending/ }).length, 1)
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
   })
@@ -761,8 +717,8 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     await panel.post('issues.updated', { ...snap, issues: [{ ...idle, agents: [reused] }] })
     assert.equal(panel.find({ testId: agent.sessionKey }), null)
     await panel.press({ testId: `title:${idle.canonicalKey}` })
-    await panel.toggle({ label: 'Stale (1)' })
-    assert.ok(panel.find({ testId: 'detail:' + agent.sessionKey, label: /Stale.*Custom.*Codex Sync/ }))
+    assert.equal(panel.find({ label: 'Stale (1)' }), null)
+    assert.ok(panel.find({ testId: 'detail:' + agent.sessionKey, label: /Expired.*Custom.*Codex Sync/ }))
     await panel.press({ testId: agent.sessionKey, text: /Custom.*Codex Sync/ })
     assert.equal(navCalls.length, 1)
     assert.ok(panel.find({ type: 'Text', text: /pane now belongs to another session/ }))
@@ -789,6 +745,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     const emptySnap = buildSnapshot({
       issues: [],
       projects: [],
+      unassignedWorkspaces: [],
       uniqueIssueCount: 0,
       attentionIssueCount: 0,
       workingIssueCount: 0
@@ -844,10 +801,11 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(completedCollapsible)
     assert.equal(panel.find({ type: 'ListItem', text: /Archived synthetic/ }), null)
     await panel.toggle({ label: 'Completed (1)' })
-    assert.ok(panel.find({ testId: 'repo:completed:acme/beta' }))
+    assert.ok(panel.find({ testId: 'repo:acme/beta' }))
     assert.ok(panel.find({ type: 'ListItem', text: /Archived synthetic/ }))
-    await panel.toggle({ label: 'Unassigned workspaces (2)' })
-    assert.ok(panel.find({ text: /Local · alpha-scratch/ }))
+    assert.equal(panel.find({ label: 'Unassigned workspaces (2)' }), null)
+    await panel.press({ testId: 'trees:acme/alpha' })
+    assert.ok(panel.find({ text: /alpha-scratch/ }))
     assert.deepEqual(panel.errors, [])
     assert.deepEqual(panel.warnings, [])
     assert.deepEqual(panel.refusals, [])
@@ -1095,7 +1053,7 @@ describe('Searchable bilingual Issue Monitor sidebar panel (Issues #4 & #5)', ()
     assert.ok(panel.find({ text: /GitHub is unreachable/i }))
     assert.equal(panel.find({ text: 'Delivery: PR merged · blocker remains' }), null)
     assert.equal(panel.find({ type: 'Badge', text: 'PR #105 · Merged · CI passing' }), null)
-    assert.ok(panel.find({ type: 'Badge', text: 'Stale' }))
+    assert.ok(panel.find({ type: 'Text', text: /GitHub data expired|No current workflow/ }))
     assert.equal(panel.find({ text: 'Ready locally' }), null)
     assert.equal(panel.find({ text: /local workflow blocker still requires attention/i }), null)
     assert.deepEqual(panel.errors, [])
@@ -1112,13 +1070,14 @@ test('repeated historical labels show distinct tasks and last-seen time', async 
   snap.sourceHealth.omittedHosts = ['remote']
   panel = await mount(panelModule, { locale: 'zh-CN', theme: 'dark',
     host: mockHost({ requests: { 'issues.snapshot': () => snap } }) })
-  await panel.toggle({ label: '过期 (2)' })
+  assert.equal(panel.find({ label: '过期 (2)' }), null)
   for (const [i, a] of old.entries()) {
     assert.ok(panel.find({ testId: a.sessionKey, text: new RegExp('Review ' + i) }))
     assert.ok(panel.find({ testId: 'detail:' + a.sessionKey, label: /过期/ }))
   }
-  assert.ok(panel.findAll({ type: 'RelativeTime' }).length >= 3)
-  assert.ok(panel.find({ text: /1 个主机未返回/ }))
+  await panel.press({ testId: 'detail:' + old[0].sessionKey })
+  assert.ok(panel.find({ text: /最近观测/ }))
+  assert.ok(panel.find({ text: /仅清除这条监控记录，保留历史对话，可撤销/ }))
   assert.equal(panel.find({ type: 'Badge', text: '过期' }), null)
 })
 
@@ -1153,7 +1112,7 @@ test('search exposes the second unassigned agent without changing issue counts',
   await panel.type({ label: 'Search issues' }, 'Narrow result')
   assert.ok(panel.find({ text: /Narrow result/, type: 'ListItem' }))
   assert.ok(panel.find({ testId: 'filter:all', text: /All\s*3/ }))
-  assert.equal(panel.find({ type: 'EmptyState', label: 'No matching issues' }), null)
+  assert.equal(panel.find({ type: 'EmptyState', label: 'No matching results' }), null)
   assert.deepEqual(panel.errors, [])
 })
 
@@ -1209,7 +1168,7 @@ test('a long history is paged and never offers removal of hidden rows', async ()
   assert.ok(panel.find({ text: '45 matching sessions' }))
   assert.equal(panel.find({ testId: 'session:history-44' }), null)
   assert.equal(panel.find({ text: 'Clear stale records' }), null)
-  await panel.press({ testId: 'next:stale:' + issue.canonicalKey })
+  await panel.press({ testId: 'next:agents:' + issue.canonicalKey })
   assert.equal(panel.find({ testId: 'session:history-0' }), null)
   assert.equal(panel.find({ text: 'Clear stale records' }), null)
   assert.deepEqual(panel.errors, [])
@@ -1236,7 +1195,7 @@ test('host, project, status and session search use one scope and remote controls
   assert.ok(panel.find({ testId: 'filter:all', text: /All\s*3/ }))
   assert.ok(panel.find({ testId: 'filter:attention', text: /Attn\s*3/ }))
   assert.ok(panel.find({ type: 'Badge', text: '2 hosts' }))
-  assert.ok(panel.find({ type: 'Text', text: '4 agents' }))
+  assert.ok(panel.find({ type: 'Button', text: /5 agents/ }))
   assert.ok(panel.find({ testId: 'remove:session:sess-beta-42' }))
   await panel.press({ testId: 'query:filters' })
   await panel.select({ label: 'Project' }, 'acme/beta')
@@ -1248,7 +1207,7 @@ test('host, project, status and session search use one scope and remote controls
   await panel.press({ testId: 'query:filters' })
   assert.equal(panel.find({ testId: 'session:sess-beta-42' }), null)
   assert.equal(panel.find({ type: 'IconButton', label: /Jump acme\/beta/ }), null)
-  await panel.toggle({ label: 'Stale (2)' })
+  assert.equal(panel.find({ label: 'Stale (2)' }), null)
   for (const a of remote) {
     assert.ok(panel.find({ testId: 'detail:' + a.sessionKey }))
     for (const key of ['locate:', 'remove:', 'recheck:']) assert.equal(panel.find({ testId: key + a.sessionKey }), null)
@@ -1643,5 +1602,342 @@ test('the selected host uses its own observation and a missing time never inheri
     hosts: snap.sourceHealth.hosts!.map(h => h.id === labId ? { ...h, observedAt: null } : h)
   } })
   assert.equal(panel.find({ testId: 'query:snapshot' })?.text, '时间未知')
+  assert.deepEqual(panel.errors, [])
+})
+
+test('keeps running trees in their project and out of all delivery totals', async () => {
+  const snap = completedSnapshot()
+  const tree = snap.unassignedWorkspaces.find(w => w.name === 'alpha-scratch')!
+  tree.agents = [{ ...snap.issues[0].agents[0], stale: false, live: true, paneReused: false,
+    activityState: 'working', title: 'Tree session' }]
+  const linked = snap.issues[0].worktrees[0]
+  snap.unassignedWorkspaces.push({ ...tree, name: 'Hidden duplicate', workspaceId: linked.workspaceId })
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US' })
+  assert.ok(panel.find({ testId: 'filter:all', text: 'All 3' }))
+  assert.equal(panel.find({ text: /Hidden duplicate/ }), null)
+  assert.equal(panel.find({ text: /Tree session/ }), null)
+  await panel.press({ testId: 'filter:progress' })
+  assert.ok(panel.find({ testId: 'filter:progress', text: 'Active' }))
+  assert.ok(panel.find({ text: /1 running worktree/ }))
+  await panel.press({ type: 'ListItem', text: /alpha-scratch/ })
+  assert.ok(panel.find({ text: /Tree session/ }))
+  assert.ok(panel.find({ type: 'Button', text: 'Open workspace' }))
+  for (const id of ['attention', 'merge', 'completed']) {
+    await panel.press({ testId: 'filter:' + id })
+    assert.equal(panel.find({ text: /alpha-scratch/ }), null)
+  }
+  assert.deepEqual(panel.errors, [])
+})
+
+test('tree-only repositories, host boundaries, branch search and temporary idle expansion', async () => {
+  const snap = multiHostSnapshot()
+  const base = buildSnapshot().unassignedWorkspaces[0]
+  snap.issues = []
+  snap.unassignedWorkspaces = ['local', labId].map((hostId, i) => ({
+    ...base, hostId, projectId: 'github:acme/trees', name: 'main', path: '/synthetic/dev/main',
+    workspaceId: 'same', agents: [], stale: false, branch: i ? 'review-only' : 'dev-only'
+  }))
+  snap.unassignedWorkspaces.push({ ...base, name: 'orphan', projectId: null, projectName: 'trees', agents: [] })
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US' })
+  const project = { testId: 'repo:acme/trees' }
+  assert.equal(panel.find(project)?.text, 'acme/trees')
+  assert.equal(panel.find(project)?.props.icon, 'expand')
+  assert.equal(panel.find({ testId: 'trees:acme/trees' }), null)
+  assert.equal(panel.find({ type: 'Collapsible', label: /worktrees/i }), null)
+  assert.equal(panel.find({ text: /orphan/ }), null)
+  await panel.press({ testId: 'repo:@other' })
+  assert.ok(panel.find({ text: /orphan/ }))
+  await panel.press({ testId: 'repo:@other' })
+  assert.equal(panel.find({ text: /orphan/ }), null)
+  assert.ok(panel.find({ text: /Other projects/ }))
+  assert.equal(panel.find({ type: 'EmptyState' }), null)
+  await panel.press({ testId: 'query:filters' })
+  await panel.select({ label: 'Project' }, 'acme/trees')
+  assert.equal(panel.find({ text: /Other projects/ }), null)
+  const field = { label: 'Search issues' }
+  await panel.type(field, 'review-only')
+  await panel.press({ type: 'ListItem', text: /main/ })
+  assert.ok(panel.find({ text: /Read.only/i }))
+  assert.equal(panel.find({ text: 'Open workspace' }), null)
+  await panel.type(field, '', { replace: true })
+  assert.equal(panel.find({ type: 'ListItem', text: /main/ }), null)
+  assert.equal(panel.find(project)?.props.icon, 'expand')
+  await panel.press(project)
+  assert.equal(panel.find(project)?.props.icon, 'collapse')
+  assert.equal(panel.findAll({ type: 'ListItem', text: /main/ }).length, 2)
+  await panel.select({ label: 'Host' }, 'local')
+  assert.equal(panel.findAll({ type: 'ListItem', text: /main/ }).length, 1)
+  assert.ok(panel.find({ text: /dev\/main/ }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('only explicit PR numbers find PR-only trees and stale activity cannot count as running', async () => {
+  const snap = buildSnapshot({}, { cliWorktrees: SYNTHETIC_CLI_WORKTREES.map(w =>
+    w.displayName !== 'alpha-scratch' ? w : {
+      ...w, linkedItems: [{ provider: 'github', type: 'pr', number: 901, url: 'https://github.com/acme/alpha/pull/901' }]
+    }) })
+  const tree = snap.unassignedWorkspaces.find(w => w.name === 'alpha-scratch')!
+  assert.deepEqual(tree.pullRequestNumbers, [901])
+  tree.stale = true
+  tree.agents = [{ ...snap.issues[0].agents[0], stale: true, live: false, activityState: 'working' }]
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US' })
+  const field = { label: 'Search issues' }
+  const row = { type: 'ListItem' as const, text: /alpha-scratch/ }
+  await panel.type(field, '#901')
+  assert.equal(panel.find(row), null)
+  await panel.type(field, 'PR #901', { replace: true })
+  await panel.press(row)
+  assert.ok(panel.find({ text: /PR #901/ }))
+  assert.equal(panel.find({ text: 'Open workspace' }), null)
+  await panel.press({ testId: 'filter:progress' })
+  assert.equal(panel.find(row), null)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('one repository owns active issues, running trees, completed issues and idle trees in order', async () => {
+  const snap = completedSnapshot()
+  const closed = snap.issues.find(i => i.completed)!
+  const sample = snap.issues.find(i => !i.completed)!
+  snap.issues = [closed, { ...sample, repoFullName: closed.repoFullName, number: 88, title: 'Open example' }]
+  const base = snap.unassignedWorkspaces[0]
+  snap.unassignedWorkspaces = ['working-tree', 'idle-tree'].map((name, index) => ({
+    ...base, projectId: 'github:acme/beta', name, workspaceId: name, stale: false,
+    agents: index ? [] : [{ ...sample.agents[0], activityState: 'working', stale: false, live: true }]
+  }))
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US' })
+  assert.equal(panel.findAll({ testId: 'repo:acme/beta' }).length, 1)
+  assert.equal(panel.find({ text: /idle-tree/ }), null)
+  assert.ok(panel.find({ text: /Open example/ }))
+  assert.ok(panel.find({ text: /working-tree/ }))
+  assert.equal(panel.find({ type: 'Collapsible', label: /worktrees/i }), null)
+  const branch = { testId: 'trees:acme/beta' }
+  assert.ok(panel.find(branch))
+  const search = { label: 'Search issues' }
+  await panel.type(search, 'idle-tree')
+  assert.ok(panel.find({ text: /idle-tree/, type: 'ListItem' }))
+  await panel.type(search, '', { replace: true })
+  assert.equal(panel.find({ text: /idle-tree/ }), null)
+  await panel.press(branch)
+  await panel.toggle({ label: 'Completed (1)' })
+  const list = panel.findAll({ type: 'ListItem' }).map(item => item.text).join(' ')
+  assert.match(list, /Open example.*working-tree.*Fix incremental sync.*idle-tree/)
+  await panel.press(branch)
+  assert.equal(panel.find({ text: /idle-tree/ }), null)
+  assert.ok(panel.find({ text: /Open example/ }))
+  assert.ok(panel.find({ text: /working-tree/ }))
+  await panel.press({ testId: 'repo:acme/beta' })
+  assert.equal(panel.find(branch), null)
+  assert.equal(panel.find({ text: /working-tree/ }), null)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('workspace fallback signals do not invent an agent or a linked issue', async () => {
+  const snap = buildSnapshot()
+  const tree = snap.unassignedWorkspaces[0]
+  tree.agents = [{ ...snap.issues[0].agents[0], sessionKey: 'ws-status:' + tree.workspaceId,
+    activityState: 'working', stale: false, live: true, paneReused: false }]
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US' })
+  await panel.type({ label: 'Search issues' }, tree.name)
+  assert.ok(panel.find({ type: 'ListItem', text: /Running.*0 agents/i }))
+  assert.ok(panel.find({ testId: 'filter:all', text: 'All 3' }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('a previously folded idle project reveals new activity and hides the other trees', async () => {
+  const snap = buildSnapshot()
+  const agent = snap.issues[0].agents[0]
+  const base = snap.unassignedWorkspaces[0]
+  snap.issues = []
+  snap.unassignedWorkspaces = ['one', 'two'].map(name => ({
+    ...base, name, workspaceId: name, projectId: 'github:acme/quiet', reason: 'unlinked', agents: [], stale: false
+  }))
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'zh-CN' })
+  const repo = { testId: 'repo:acme/quiet' }
+  const tree = { type: 'ListItem' as const, text: /one.*未关联/ }
+  assert.equal(panel.find(repo)?.text, 'acme/quiet')
+  assert.equal(panel.find({ label: /空闲工作树|其他工作树/ }), null)
+  await panel.press(repo)
+  assert.ok(panel.find(tree))
+  await panel.press(repo)
+  assert.equal(panel.find(tree), null)
+  for (const activityState of ['waiting', 'working'] as const) {
+    snap.unassignedWorkspaces[0].agents = [{ ...agent, activityState, live: true, stale: false, paneReused: false }]
+    snap.generatedAt++
+    await panel.post('issues.updated', { ...snap })
+    assert.ok(panel.find(tree))
+    assert.equal(panel.find({ type: 'ListItem', text: /two.*未关联/ }), null)
+    assert.equal(panel.find({ testId: 'filter:all' })?.text, '全部')
+    assert.ok(panel.find({ testId: 'trees:acme/quiet', label: '展开其余工作树' }))
+  }
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+})
+
+test('Bot homes cannot create projects, running counts or search results from cached rows', async () => {
+  const snap = multiHostSnapshot()
+  const base = buildSnapshot().unassignedWorkspaces[0]
+  const active = snap.issues.flatMap(i => i.agents)[0]
+  snap.unassignedWorkspaces = ['local', null, labId].map((hostId, i) => ({
+    ...base, kind: 'folder', name: 'Synthetic home', hostId, projectId: null,
+    workspaceId: i === 2 ? 'paired:' + 'a'.repeat(64) : 'folder:' + i,
+    path: i === 2 ? 'Synthetic home' : '/Users/test/.orca/bots/changed-name',
+    agents: [{ ...active, activityState: 'working', live: true, stale: false }], stale: i === 2
+  }))
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'issues.snapshot': () => snap } }), locale: 'en-US' })
+  assert.equal(panel.find({ testId: 'repo:@other' }), null)
+  assert.ok(panel.find({ testId: 'filter:all', text: 'All 3' }))
+  await panel.press({ testId: 'filter:progress' })
+  assert.equal(panel.find({ text: /[1-9] running worktree/ }), null)
+  await panel.press({ testId: 'filter:all' })
+  await panel.press({ testId: 'query:filters' })
+  assert.equal(panel.find({ text: /Other projects/ }), null)
+  await panel.type({ label: 'Search issues' }, 'Synthetic home')
+  assert.equal(panel.find({ type: 'ListItem', text: /Synthetic home/ }), null)
+})
+
+test('unlinked worktrees keep right-side actions for long names and protect active sessions', async () => {
+  const snap = buildSnapshot()
+  const tree = snap.unassignedWorkspaces.find(w => w.name === 'alpha-scratch')!
+  const base = snap.issues.find(i => i.repo === 'beta')!.agents[0]
+  const name = 'Long synthetic worktree name '.repeat(5)
+  tree.agents = [true, false].map((working, n) => ({
+    ...base, sessionKey: 'session:tree-' + n, sessionId: 'tree-' + n, terminalId: 'term-' + n,
+    workspaceId: tree.workspaceId, title: name + n, rawState: working ? 'working' : 'done',
+    activityState: working ? 'working' : 'idle', turnEnded: !working
+  }))
+  const actions: AgentActionRequest[] = []
+  const jumps: NavigateRequest[] = []
+  panel = await mount(panelModule, { locale: 'en-US', host: mockHost({ requests: {
+    'issues.snapshot': snap,
+    'issues.navigate': (req: NavigateRequest) => {
+      jumps.push(req)
+      return { status: 'focused', kind: 'terminal', workspaceId: req.workspaceId!,
+        terminalId: req.terminalId!, sessionId: req.sessionId! }
+    },
+    'issues.agentAction': (req: AgentActionRequest) => {
+      actions.push(req)
+      return 'located'
+    },
+    'issues.undoRemoval': () => 'restored'
+  } }) })
+  await panel.press({ type: 'ListItem', text: /alpha-scratch/ })
+  for (const agent of tree.agents) for (const action of ['locate', 'detail', 'remove']) {
+    assert.ok(panel.find({ testId: action + ':' + agent.sessionKey }))
+  }
+  assert.equal(panel.find({ testId: 'remove:session:tree-0' })?.props.disabled, true)
+  await panel.press({ testId: 'detail:session:tree-0' })
+  assert.ok(panel.find({ text: /Active sessions/ }))
+  await panel.press({ testId: 'locate:session:tree-0' })
+  assert.deepEqual(jumps, [{ workspaceId: tree.workspaceId, terminalId: 'term-0', sessionId: 'tree-0' }])
+  await panel.press({ testId: 'locate:session:tree-1' })
+  await panel.press({ testId: 'remove:session:tree-1' })
+  assert.deepEqual(actions.map(r => r.action), ['locate-to-close'])
+  assert.equal(panel.find({ text: 'Close and remove' })?.props.disabled, true)
+  assert.ok(actions.every(r => r.issueKey === 'workspace:' + JSON.stringify(['local', tree.workspaceId])))
+  assert.equal(panel.find({ testId: 'undo-removal' }), null)
+  tree.agents[0] = { ...tree.agents[0], terminalId: null }
+  await panel.post('issues.updated', snap)
+  assert.ok(panel.find({ testId: 'recheck:session:tree-0' }))
+  assert.equal(panel.find({ testId: 'locate:session:tree-0' }), null)
+  await panel.press({ testId: 'detail:session:tree-0' })
+  assert.ok(panel.find({ text: /without a terminal ID/ }))
+  assert.equal(panel.findAll({ type: 'Button', text: 'Open workspace' }).length, 1)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('unlinked paired rows have details only, never local controls', async () => {
+  const snap = multiHostSnapshot()
+  const base = snap.unassignedWorkspaces[0]
+  const agent = { ...snap.issues[0].agents[0], remoteHostId: labId, sessionKey: 'remote:example',
+    workspaceId: 'paired:tree', activityState: 'working' as const, live: true, stale: false }
+  snap.unassignedWorkspaces = [{ ...base, workspaceId: 'paired:tree', name: 'Remote test', stale: false,
+    agents: [agent], hostId: labId }]
+  panel = await mount(panelModule, { locale: 'en-US', host: mockHost({ requests: { 'issues.snapshot': snap } }) })
+  await panel.press({ type: 'ListItem', text: /Remote test/ })
+  for (const key of ['locate:', 'remove:', 'recheck:']) assert.equal(panel.find({ testId: key + agent.sessionKey }), null)
+  await panel.press({ testId: 'detail:' + agent.sessionKey })
+  assert.ok(panel.find({ text: /read.only/i }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('stale unlinked sessions stay separately inspectable without bulk cleanup or reused-pane focus', async () => {
+  const snap = buildSnapshot()
+  const tree = snap.unassignedWorkspaces.find(w => w.name === 'alpha-scratch')!
+  tree.agents = [false, true].map((paneReused, n) => ({
+    ...snap.issues[0].agents[0], workspaceId: tree.workspaceId, paneReused,
+    title: 'Historical scratch', sessionKey: 'session:scratch-' + n, live: false, stale: true
+  }))
+  panel = await mount(panelModule, { locale: 'en-US', host: mockHost({ requests: { 'issues.snapshot': snap } }) })
+  await panel.type({ label: 'Search issues' }, 'Historical scratch')
+  assert.ok(panel.find({ testId: 'recheck:session:scratch-0' }))
+  assert.equal(panel.find({ testId: 'recheck:session:scratch-1' }), null)
+  assert.equal(panel.find({ testId: 'locate:session:scratch-1' }), null)
+  assert.equal(panel.find({ testId: 'remove:session:scratch-1' })?.props.disabled, false)
+  assert.equal(panel.find({ text: 'Clear stale records' }), null)
+  await panel.press({ testId: 'detail:session:scratch-1' })
+  assert.ok(panel.find({ text: /pane now belongs/ }))
+  await panel.post('issues.updated', { ...snap, sourceHealth: { ...snap.sourceHealth, hostTruncated: true } })
+  assert.equal(panel.find({ testId: 'remove:session:scratch-1' })?.props.disabled, false)
+})
+
+test('separate worktree impact previews never dispatch destructive actions or appear on read-only hosts', async () => {
+  const snap = multiHostSnapshot()
+  const local = snap.issues[0].worktrees.find(w => w.hostId === 'local')!
+  const remote = snap.issues.flatMap(i => i.worktrees).find(w => w.hostId === labId)!
+  const scratch = snap.unassignedWorkspaces.find(w => w.name === 'alpha-scratch')!
+  snap.settings.showUnassignedByDefault = true
+  const calls: AgentActionRequest[] = []
+  panel = await mount(panelModule, { locale: 'en-US', host: mockHost({ requests: {
+    'issues.snapshot': snap,
+    'issues.agentAction': (req: AgentActionRequest) => { calls.push(req); return 'changed' }
+  } }) })
+  assert.equal(panel.find({ testId: 'delete-tree:' + remote.workspaceId }), null)
+  for (const tree of [local, scratch]) {
+    await panel.press({ testId: 'delete-tree:' + tree.workspaceId })
+    assert.ok(panel.find({ text: /Removing the directory/ }))
+    assert.ok(panel.find({ text: /unsaved work/ }))
+    assert.equal(panel.find({ type: 'Button', text: 'Delete worktree' })?.props.disabled, true)
+    assert.ok(panel.find({ type: 'Text', text: new RegExp(tree.path) }))
+    await panel.press({ text: 'Cancel' })
+  }
+  assert.deepEqual(calls, [])
+  assert.deepEqual(panel.errors, [])
+})
+
+test('an inconclusive absence check never offers cleanup or a success message', async () => {
+  const snap = agentMenuSnapshot()
+  panel = await mount(panelModule, { locale: 'en-US', host: mockHost({ requests: {
+    'issues.snapshot': snap, 'issues.agentAction': () => 'incomplete'
+  } }) })
+  await panel.press({ testId: 'remove:session:old-0' })
+  assert.equal(panel.find({ testId: 'confirm-clear:session:old-0' }), null)
+  assert.equal(panel.find({ testId: 'undo-removal' }), null)
+  assert.ok(panel.find({ testId: 'session:old-0' }))
+})
+
+test('regular Issue trash binds a one-use confirmation to the test row and never offers undo for a close', async () => {
+  const snap = agentMenuSnapshot()
+  const agent = snap.issues[0].agents.find(a => a.sessionKey === 'session:gemini-1')!
+  snap.isolation = { workspaceId: agent.workspaceId!, instance: 'wt2:local:fixture', sessions: [agent.sessionKey] }
+  const calls: string[] = []
+  panel = await mount(panelModule, { locale: 'zh-CN', host: mockHost({ requests: {
+    'issues.snapshot': snap,
+    'issues.isolation': req => {
+      assert.equal(req.sessionKey, agent.sessionKey)
+      calls.push(req.stage)
+      if (req.stage === 'prepare') return { status: 'prepared', nonce: 'test-ticket' }
+      assert.equal(req.nonce, 'test-ticket')
+      return { status: req.stage === 'confirm' ? 'closed' : 'blocked' }
+    }
+  } }) })
+  const trash = { testId: 'remove:' + agent.sessionKey }
+  await panel.press(trash)
+  await panel.press({ text: '取消' })
+  assert.equal(panel.find({ testId: 'trial-confirm' }), null)
+  await panel.press(trash)
+  await panel.press({ testId: 'trial-confirm' })
+  assert.ok(panel.find({ text: /终端已关闭/ }))
+  assert.equal(panel.find({ text: '撤销' }), null)
+  assert.deepEqual(calls, ['prepare', 'cancel', 'prepare', 'confirm'])
   assert.deepEqual(panel.errors, [])
 })

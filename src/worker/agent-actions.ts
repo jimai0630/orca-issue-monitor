@@ -1,11 +1,12 @@
+import { findAgentScope, type AgentScope } from '../domain/agent-scope'
 import { localTarget, sharedTerminal } from '../domain/hosts'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { uniqueLiveSession } from '../domain/navigation'
-import { buildSessionKey, type HostAgentListItem } from '../domain/activity'
+import type { HostAgentListItem } from '../domain/activity'
 import {
-  agentTarget, canCleanRecords, hasCompleteHost, hasLiveIdentity, isEndedTurn, isRemovable, isStale
+  agentTarget, canDismissRecord, hasCompleteHost, hasLiveIdentity, isEndedTurn
 } from '../domain/agent-display'
-import type { AgentActionRequest, AgentActionResult, AgentRecord, IssueGroup, MonitorSnapshot } from '../protocol'
+import type { AgentActionRequest, AgentActionResult, AgentRecord, MonitorSnapshot } from '../protocol'
 
 function matchesEndedTurn(agent: AgentRecord, rows: readonly HostAgentListItem[]) {
   const match = agent.sessionId && uniqueLiveSession(rows, agent.sessionId)
@@ -14,7 +15,7 @@ function matchesEndedTurn(agent: AgentRecord, rows: readonly HostAgentListItem[]
 }
 
 // The panel proposes identities, never a list of terminal handles to act on.
-// Check the worker's own snapshot and fresh host evidence before any effect.
+// Dismissal targets monitor state only. Only a focus request needs live host evidence.
 export async function runAgentAction(
   orca: Pick<OrcaWorkerApi, 'host' | 'api'>,
   snapshot: MonitorSnapshot,
@@ -22,94 +23,54 @@ export async function runAgentAction(
   stillCurrent: () => boolean,
   forget: (records: AgentRecord[]) => Promise<void>
 ): Promise<AgentActionResult> {
-  if (request?.confirmed !== true || !Array.isArray(request.targets) ||
-    !request.targets.length || !['remove', 'clean-stale', 'locate-to-close'].includes(request.action) ||
-    (request.action !== 'clean-stale' && request.targets.length !== 1)) return 'changed'
-
-  const issue = snapshot.issues.find((i) => i.canonicalKey === request.issueKey)
+  const locate = request?.action === 'locate-to-close'
+  if ((!locate && request?.action !== 'dismiss-stale') || request.confirmed !== locate ||
+      !Array.isArray(request.targets) || request.targets.length !== 1) return 'changed'
+  const issue = findAgentScope(snapshot, request.issueKey)
   if (!issue || !stillCurrent()) return 'changed'
-  const locate = request.action === 'locate-to-close'
-  if (!hasCompleteHost(snapshot)) {
-    return 'incomplete'
+  const [ref] = request.targets
+  const agents = issue.agents.filter(a => a.sessionKey === ref?.sessionKey)
+  const agent = agents[0]
+  if (agents.length !== 1 || !agent.workspaceId || agent.detached || agent.workspaceId.startsWith('paired:') ||
+      agentTarget(agent).revision !== ref.revision || agent.sessionKey.startsWith('ws-status:')) return 'changed'
+  if (!locate) {
+    if (!canDismissRecord(issue, agent) || !stillCurrent()) return 'changed'
+    await forget(agents)
+    return 'removed'
   }
-  const targets = new Map<string, AgentRecord>()
-  for (const ref of request.targets) {
-    const agent = issue.agents.find((a) => a.sessionKey === ref?.sessionKey)
-    if (!agent?.workspaceId || agent.detached || agentTarget(agent).revision !== ref.revision ||
-      targets.has(agent.sessionKey) || agent.sessionKey.startsWith('ws-status:')) return 'changed'
-    if (locate) {
-      if (!isEndedTurn(agent) || !hasLiveIdentity(agent)) return 'changed'
-    } else if (!isRemovable(agent) || (request.action === 'clean-stale' && !isStale(agent))) {
-      return 'changed'
-    }
-    targets.set(agent.sessionKey, agent)
-  }
-
-  const agents = [...targets.values()]
-  const failure = await verifyAgentTargets(orca, snapshot, issue, agents, locate)
+  if (!hasCompleteHost(snapshot)) return 'incomplete'
+  if (!isEndedTurn(agent) || !hasLiveIdentity(agent)) return 'changed'
+  const failure = await verifyIdleTarget(orca, snapshot, issue, agent)
   if (failure) return failure
   try {
     if (!stillCurrent()) return 'changed'
-    if (locate) {
-      // terminal.close requires terminal:send and takes no expected session ID.
-      // No permission escalation, CLI fallback, input or destructive call here.
-      const result = await orca.host.call('terminal.focus', { terminalId: agents[0].terminalId! })
-      return result.focused ? 'located' : 'unavailable'
-    }
-    await forget(agents)
-    return 'removed'
+    const result = await orca.host.call('terminal.focus', { terminalId: agent.terminalId! })
+    return result.focused ? 'located' : 'unavailable'
   } catch {
     return 'unavailable'
   }
 }
 
-// Verify a saved turn again before restoring it. Sharing these checks prevents
-// an undo from reviving an old live handle after the pane has changed owners.
-export async function verifyAgentTargets(
-  orca: Pick<OrcaWorkerApi, 'host' | 'api'>, snapshot: MonitorSnapshot, issue: IssueGroup,
-  agents: AgentRecord[], locate: boolean
+export async function verifyIdleTarget(
+  orca: Pick<OrcaWorkerApi, 'host' | 'api'>, snapshot: MonitorSnapshot, issue: AgentScope,
+  agent: AgentRecord
 ): Promise<'incomplete' | 'changed' | 'unavailable' | null> {
   const { host, api } = orca
-  if (!agents.every(a => localTarget(issue, a))) return 'incomplete'
-  if (locate && agents.some(a => sharedTerminal(snapshot, a.terminalId))) return 'incomplete'
-  if (!locate && !canCleanRecords(snapshot, issue, agents)) return 'incomplete'
-  if (api.minor < 10 || !host.has('agents.list') || !host.has('workspace.list')) return 'unavailable'
-  const workspaces = new Set(agents.map(a => a.workspaceId!))
+  if (!localTarget(issue, agent) || sharedTerminal(snapshot, agent.terminalId)) return 'incomplete'
+  if (api.minor < 10 || !host.has('agents.list') || !host.has('workspace.list') ||
+      !agent.workspaceId || !host.has('terminal.list') || !agent.terminalId || !host.has('terminal.focus')) return 'unavailable'
+  const workspaceId = agent.workspaceId
   try {
     const ws = await host.call('workspace.list')
-    if (ws.truncated || [...workspaces].some((id) => ws.workspaces.filter(w => w.id === id).length !== 1)) {
-      return 'incomplete'
-    }
-    for (const id of workspaces) {
-      const matched = ws.workspaces.find(w => w.id === id)!
-      const tree = issue.worktrees.find(w => w.workspaceId === id)
-      if (matched.hostId !== 'local' || matched.path !== tree?.path) return 'incomplete'
-    }
-    const first = agents[0]
-    if (locate) {
-      if (!first.terminalId || !first.workspaceId || !host.has('terminal.list') ||
-        !host.has('terminal.focus')) return 'unavailable'
-      const result = await host.call('terminal.list', { workspaceId: first.workspaceId })
-      if (result.truncated) return 'incomplete'
-      if (result.terminals.filter((t) => t.id === first.terminalId).length !== 1) return 'changed'
-    }
-
-    const live = new Map<string, HostAgentListItem[]>()
-    for (const workspaceId of workspaces) {
-      const result = await host.call('agents.list', { workspaceId })
-      live.set(workspaceId, result.agents)
-    }
-    for (const agent of agents) {
-      const rows = live.get(agent.workspaceId!)!
-      if (isStale(agent)) {
-        // Anonymous sessions cannot be matched across a new pane occupancy.
-        if (rows.some((row) => buildSessionKey({ ...row, workspaceId: agent.workspaceId }) ===
-          agent.sessionKey || (agent.terminalId && row.terminalId === agent.terminalId && !agent.paneReused))) {
-          return 'changed'
-        }
-      } else if (!matchesEndedTurn(agent, rows)) return 'changed'
-    }
-    return null
+    const matches = ws.workspaces.filter(w => w.id === workspaceId)
+    const tree = issue.worktrees.find(w => w.workspaceId === workspaceId)
+    if (ws.truncated !== false || matches.length !== 1 || matches[0].hostId !== 'local' ||
+        !tree?.path || matches[0].path !== tree.path) return 'incomplete'
+    const result = await host.call('terminal.list', { workspaceId })
+    if (result.truncated !== false) return 'incomplete'
+    if (result.terminals.filter(t => t.id === agent.terminalId).length !== 1) return 'changed'
+    const { agents: rows } = await host.call('agents.list', { workspaceId })
+    return matchesEndedTurn(agent, rows) ? null : 'changed'
   } catch {
     return 'unavailable'
   }
