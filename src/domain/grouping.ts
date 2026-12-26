@@ -339,6 +339,7 @@ export function reconcileSnapshot(input: ReconcileInput): MonitorSnapshot {
           workspaceId: ws.id,
           ...(ws.folderVerified ? { folderVerified: true } : {}),
           kind: ws.kind,
+          isMainWorktree: ws.kind === 'worktree' && cliMatch.isMainWorktree === true,
           name: ws.name || cliMatch.displayName || ws.path,
           branch: cleanBranchName(ws.branch ?? cliMatch.branch),
           path: ws.path,

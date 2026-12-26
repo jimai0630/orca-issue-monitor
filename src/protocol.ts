@@ -217,6 +217,7 @@ export interface WorktreeSummary {
 
 export interface UnassignedWorkspace {
   folderVerified?: true
+  isMainWorktree?: boolean
   workspaceId: string
   kind: 'worktree' | 'folder'
   name: string

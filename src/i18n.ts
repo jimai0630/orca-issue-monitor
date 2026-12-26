@@ -296,6 +296,7 @@ export interface Messages {
   hideTrees: string
   extraTrees: (count: number) => string
   otherProjects: string
+  mainWorktree: string
   unassignedReasonUnlinked: string
   unassignedReasonAmbiguous: string
   detachedSectionTitle: (count: number) => string
@@ -556,7 +557,8 @@ const EN: Messages = {
   hideTrees: 'Hide remaining worktrees',
   extraTrees: n => `${n} running worktree${n === 1 ? '' : 's'} · excluded from issue counts`,
   otherProjects: 'Other projects',
-  unassignedReasonUnlinked: 'Unlinked',
+  mainWorktree: 'Main worktree',
+  unassignedReasonUnlinked: 'No linked issue',
   unassignedReasonAmbiguous: 'Ambiguous link',
   detachedSectionTitle: (n) => `Detached agents (${n})`,
   detachedSectionDesc: 'Agent events received without a workspace ID are kept separate.',
@@ -814,7 +816,8 @@ const ZH_CN: Messages = {
   hideTrees: '收起其余工作树',
   extraTrees: n => `另有 ${n} 个运行中工作树，未计入 Issue 数`,
   otherProjects: '其他项目',
-  unassignedReasonUnlinked: '未关联',
+  mainWorktree: '主工作树',
+  unassignedReasonUnlinked: '未关联 Issue',
   unassignedReasonAmbiguous: '关联待核实',
   detachedSectionTitle: (n) => `未绑定工作树的 Agent (${n})`,
   detachedSectionDesc: '缺少 workspaceId 的 Agent 状态事件独立展示，不会误挂到 Issue。',

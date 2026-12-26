@@ -21,6 +21,7 @@ export interface CliWorktreeRecord {
   path: string
   branch?: string | null
   displayName?: string | null
+  isMainWorktree?: boolean
   isArchived?: boolean
   lastActivityAt?: number | null
   linkedIssue?: number | null
