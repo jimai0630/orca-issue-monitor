@@ -313,6 +313,40 @@ test('reads omitted host display names without accepting arbitrary CLI arguments
     { id: 'runtime:two', name: null }])
 })
 
+test('an aborted refresh drops stale activity from both Issue flags and status bar counts', async () => {
+  let fail = false
+  const host = mockHost({ settings: { enableCliDiscovery: true }, results: {
+    'workspace.list': { workspaces: SYNTHETIC_HOST_WORKSPACES, truncated: false },
+    'project.list': { projects: SYNTHETIC_PROJECTS, truncated: false },
+    'agents.list': ({ workspaceId }: { workspaceId: string }) => ({
+      agents: SYNTHETIC_AGENTS_BY_WORKSPACE[workspaceId] ?? []
+    }),
+    'statusBar.update': { ok: true }
+  } })
+  const worker = await mountWorker({
+    default: orca => activateWithOptions(orca, {
+      now: () => SYNTHETIC_BASE_TIME,
+      cliDiscoverer: async () => {
+        if (fail) throw new Error('interrupted read')
+        return { status: 'ok', worktrees: SYNTHETIC_CLI_WORKTREES, truncated: false,
+          omittedHosts: [], reason: null, observedAt: SYNTHETIC_BASE_TIME }
+      }
+    }), deactivate
+  }, { host })
+  try {
+    assert.equal((await worker.request('issues.snapshot')).attentionIssueCount, 2)
+    fail = true
+    const stale = await worker.request('issues.refresh', { reason: 'test' })
+    assert.equal(stale.sourceHealth.host, 'stale')
+    assert.equal(stale.attentionIssueCount, 0)
+    assert.equal(stale.workingIssueCount, 0)
+    assert.ok(stale.issues.every(i => i.stale && !i.needsAttention && !i.hasConcurrentWork &&
+      !i.counts.waiting && !i.counts.working && !i.counts.blocked))
+    fail = false
+    assert.equal((await worker.request('issues.refresh', { reason: 'test' })).attentionIssueCount, 2)
+  } finally { await worker.deactivate() }
+})
+
 test('one 30s schedule shares refresh work, recovers after failure and stops at deactivation', async () => {
   let tick!: () => Promise<void>
   let scheduled = 0

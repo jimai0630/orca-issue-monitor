@@ -1,7 +1,7 @@
 import { resolveTrial, type IsolationBinding } from './worker/isolation'
 import type { IsolationReply, IsolationRequest } from './protocol'
 import { collectPaired, compareSession, readHostPin, type PairedSnapshot } from './worker/paired'
-import { agentTarget, canDismissRecord } from './domain/agent-display'
+import { agentStatus, agentTarget, canDismissRecord } from './domain/agent-display'
 import { findAgentScope } from './domain/agent-scope'
 import { filterCachedWorkspaces, isBotHome } from './domain/bot-homes'
 import { REMOTE_FRESH_MS } from './domain/hosts'
@@ -10,7 +10,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { lstat } from 'node:fs/promises'
 import { artworkDirectory, artworkKeys, type AgentArtwork } from './domain/agent-artwork'
 import { runAgentAction, verifyIdleTarget } from './worker/agent-actions'
-import { ActivityTracker, type HostAgentListItem } from './domain/activity'
+import { ActivityTracker, summarizeIssueActivity, type HostAgentListItem } from './domain/activity'
 import {
   reconcileSnapshot,
   type HostProjectRecord,
@@ -41,6 +41,22 @@ const STATUS_BAR_ITEM_ID = 'issue-summary'
 const CLI_WORKTREE_LIMIT = 200
 const CLI_TIMEOUT_MS = 6_000
 const AUTO_SYNC_MS = 30_000
+
+// Only publish an intermediate view if Agent activity actually changed. Compare
+// per Issue, since two Issues can exchange places without changing any totals.
+function issueActivityChanged(previous: MonitorSnapshot, next: MonitorSnapshot) {
+  const prior = new Map(previous.issues.map(i => [i.canonicalKey, i.agents]))
+  for (const issue of next.issues) {
+    const rows = prior.get(issue.canonicalKey) ?? []
+    prior.delete(issue.canonicalKey)
+    if (rows.length !== issue.agents.length || issue.agents.some((a, index) => {
+      const old = rows[index]
+      return old.sessionKey !== a.sessionKey || old.remoteHostId !== a.remoteHostId ||
+        old.workspaceId !== a.workspaceId || old.activityState !== a.activityState || agentStatus(old) !== agentStatus(a)
+    })) return true
+  }
+  return [...prior.values()].some(rows => rows.length > 0)
+}
 
 function scheduleInterval(run: () => Promise<void>, ms: number): Disposable {
   const timer = setInterval(run, ms)
@@ -91,8 +107,11 @@ function markSnapshotStale(snapshot: MonitorSnapshot): MonitorSnapshot {
   return {
     ...snapshot,
     loading: false,
+    attentionIssueCount: 0,
+    workingIssueCount: 0,
     issues: snapshot.issues.map((issue) => ({
       ...issue,
+      ...summarizeIssueActivity([], issue.lastObservedAt),
       github: null,
       githubSources: [],
       githubConflict: false,
@@ -340,7 +359,7 @@ export class IssueMonitorWorkerController {
           this.agentQueries.delete(id)
           if (tracker === this.tracker && tracker.needsMetadata(result.sessionKey)) this.queueMetadata(id)
         }
-        await this.publishEvent(!!result.newAttention)
+        await this.publishEvent(!!result.activityChanged)
       }),
       this.orca.events.on('workspace.created', async () => {
         await this.refresh('workspace.created')
@@ -583,7 +602,7 @@ export class IssueMonitorWorkerController {
       this.hostStatus = 'stale'
       const stale = markSnapshotStale(this.snapshot ?? this.rebuildSnapshotFromState())
       await this.publishSnapshot(stale, false)
-      return stale
+      return this.snapshot ?? stale
     }).finally(() => {
       this.inFlightRefresh = null
     })
@@ -699,7 +718,12 @@ export class IssueMonitorWorkerController {
 
     // 5. Reconcile opt-in read-only GitHub issue, PR & CI status (batched per host, site and repo)
     const provisional = this.rebuildSnapshotFromState()
-    const ghRes = await syncGitHubHosts(provisional.issues, !localPreview && this.settings.enableGitHubSync,
+    const githubEnabled = !localPreview && this.settings.enableGitHubSync
+    if (githubEnabled && this.lastPosted && issueActivityChanged(this.lastPosted, provisional)) {
+      // Use the current evidence with its original expiry while GitHub catches up.
+      await this.publishSnapshot(provisional, false)
+    }
+    const ghRes = await syncGitHubHosts(provisional.issues, githubEnabled,
       this.ghPath, this.githubClient, this.remoteGitHub)
     this.githubStatus = localPreview && this.settings.enableGitHubSync ? 'unavailable' : ghRes.status
     this.githubResults = ghRes.results
@@ -708,7 +732,8 @@ export class IssueMonitorWorkerController {
 
     const next = this.rebuildSnapshotFromState()
     await this.publishSnapshot(next, !localPreview)
-    return next
+    // Events may have advanced the snapshot while storage or the status bar was busy.
+    return this.snapshot ?? next
   }
 
   private async reconcileAllWorkspaceAgents(observedAt: number): Promise<void> {
@@ -896,8 +921,8 @@ export class IssueMonitorWorkerController {
     )
   }
 
-  // Always invalidate stale confirmation tokens immediately. Only presentation and
-  // disk I/O are batched. A fixed window keeps continuous work from starving updates.
+  // Publish activity transitions immediately. Coalesce repeated signals and disk
+  // writes in a fixed window so continuous work cannot starve updates.
   private async publishEvent(urgent: boolean) {
     if (this.disposed) return
     const next = this.rebuildSnapshotFromState()
